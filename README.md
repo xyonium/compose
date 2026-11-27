@@ -66,11 +66,12 @@ NetBird 全功能自建（VPN 管理 + **Agent Network** Beta）。管理面与 
 ## 首次 bootstrap（按序执行）
 
 1. **DNS**（split-horizon，公网/内网各一条，同一域名不同指向）：
-   - `netbird.your-domain.example`：公网解析指向你的公网入口（见「公网接入架构」），
+   - `netbird.your-domain.example`：公网解析指向你的公网入口（双栈 VPS，见「公网接入架构」），
      内网权威 DNS 指到部署主机的 traefik（断外网时管理面仍可用）；
-   - `relay.netbird.your-domain.example`：**内外两份解析给同一个公网 IP**（边界映射回
-     relay 容器）。VLAN 隔离时只有 WAN IP 是全局可达的，内网 peer 走 hairpin；因此
-     OPNsense 侧必须同时开 destination NAT 反射与 Automatic source NAT（见「relay 可达性」）。
+   - `relay.netbird.your-domain.example`：**内外两份解析统一指向边界防火墙的多 WAN 双栈域名**
+     （含主线静态 IPv4/IPv6 + 备线动态 IPv6，由边界 `os-nginx` Stream 监听 `0.0.0.0:9443` / `[::]:9443`
+     TCP+UDP 透传到部署主机 relay 容器）。内网各 VLAN 访问边界 WAN IP 直接命中防火墙本机监听，
+     **不再依赖 NAT 反射/hairpin**，且断外网时静态 WAN IP 仍留在边界本机可达。
      不要让内网视图返回部署主机的私网地址——远端 peer 拿到它就只能绕隧道，形成
      「要 relay 才能建隧道、要隧道才能到 relay」的死锁。
    - `*.netbird.your-domain.example` 公网泛解析仅在启用「公网访客入口」时才需要
@@ -93,10 +94,11 @@ NetBird 全功能自建（VPN 管理 + **Agent Network** Beta）。管理面与 
    curl -fsSL https://raw.githubusercontent.com/xyonium/compose/netbird/config.yaml -o config.yaml
    curl -fsSL https://raw.githubusercontent.com/xyonium/compose/netbird/scripts/bootstrap-config.py -o bootstrap-config.py
    python3 bootstrap-config.py <真实域名> config.yaml config.yaml \
-     "$(docker network inspect reverse-proxy -f '{{(index .IPAM.Config 0).Subnet}}')"
-   # 脚本完成：占位域名全域替换、3 个随机密钥、trustedHTTPProxies 死值替换、
-   # 追加外部 stuns/relays（stun:relay.<域名>:3479 / rels://relay.<域名>:9443，
-   # relays.secret 自动等于 authSecret）
+     "$(docker network inspect reverse-proxy -f '{{(index .IPAM.Config 0).Subnet}}')" \
+     <边界防火墙内网IP>/32
+   # 脚本完成：占位域名全域替换、3 个随机密钥、trustedHTTPProxies（反代网段 + 边界透传 IP）
+   # 与 trustedPeers 写入、追加外部 stuns（边界双栈 3478 + 公共 STUN 冗余）与
+   # relays（rels://relay.<域名>:9443，relays.secret 自动等于 authSecret）
    grep -c GENERATE config.yaml   # 必须为 0 再继续（server 对占位符会 FATL）：
                                   # decode encryption key: illegal base64 data
    docker volume create netbird_netbird_config
@@ -241,22 +243,46 @@ draw.io 可编辑源文件（脱敏版）：[docs/final-architecture.drawio](doc
    按邮箱前 5 个字符自动派生的，可能和你现在的邮箱对不上，用 `whoami` 查实际值），
    短名不含 `@`，不触发拆分。NLA 保持开启，不要为排障关掉。
 
+### 多 WAN 双栈容灾与边界 L4 透传（2026-11 演进）
+
+为避免单条静态 IPv4 宽带中断导致外部节点失联，同时保持控制面留在公司内网（断外网优先保障内网），边界与 VPS 入口按以下规则收敛：
+
+1. **边界统一 `os-nginx` L4 Stream 透传（取代原 NAT 端口转发）**：
+   - 监听 `0.0.0.0` + `[::]` 双栈，不做 TLS 终结、不开 `PROXY protocol`：
+     - `10443/tcp` → 部署主机 Traefik `:443`（`proxy_timeout 3600s`，供管理面 + 外置 OIDC 回源，防火墙仅放行公网 VPS 节点 Alias）
+     - `9443/tcp` → 部署主机 Relay `:9443`（`proxy_timeout 3600s`，WebSocket / 浏览器 RDP）
+     - `9443/udp` → 部署主机 Relay `:9443`（`proxy_timeout 60s` 对齐 pf `udp.multiple`，QUIC 中继）
+   - 关键约束：**`worker_processes` 必须为 `1`**（OPNsense `os-nginx` 模板不带 `reuseport`，多 worker 会打断 QUIC 四元组会话）；`worker_connections` 建议 `4096`；`error_log_level` 设 `warn`。
+2. **公网 VPS Caddy 多路径自动故障转移**：
+   - 管理面与外置 OIDC 均使用 Caddy `dynamic multi` + `dynamic a`（`refresh 30s` 自动跟踪备线动态 IPv6 DDNS）+ `lb_policy first` + `fail_duration 3m` + `dial_timeout 1.5s` + `tls_timeout 2s`，按「主线静态 v4 → 备线动态 v6 → 主线静态 v6」顺序秒级自动切换。
+3. **多 WAN `reply-to` 与 PPPoE IPv6 MSS 避坑**：
+   - 每个 WAN 口的入站放行规则（`10443/tcp`、`9443/tcp+udp`、`3478/udp`）**必须按单个 WAN 接口分别建规则**，不能把多个 WAN 勾在同一条多接口规则里——否则 OPNsense 不会自动附加 `reply-to`，非默认 WAN 线路的回包会按默认路由错误发出。
+   - 若备线为 PPPoE（MTU `1492`）而默认路由在 `1500` 接口上，FreeBSD 回复 SYN-ACK 可能按 `1500` 宣告 MSS 导致 TLS ClientHello 撞上 8 字节黑洞；在 PPPoE 接口设置 **MSS `1480`**（自动生成 IPv4 `1440` / IPv6 `1420` 钳位）即可根治。
+4. **STUN 双栈与外部冗余**：
+   - 自建 STUN 复用边界防火墙本机 `os-turnserver`（`coturn` 双栈 `3478/udp`，免密 STUN Binding 与 NetBird 兼容，**不要开 `secure-stun`**；若同时启用 TURN，注意保护密钥并按需限制内网 peer 访问）；
+   - `config.yaml` 中同时并列外部公共 STUN（`stun.miwifi.com:3478`、`stun.cloudflare.com:3478`），确保内网节点打洞与单线故障时 IPv4 P2P 仍可用。
+5. **真实客户端 IP 还原（必配）**：
+   - 经「公网 VPS Caddy → 边界 `os-nginx :10443` → 部署主机 Traefik」链路时，Traefik 追加的 `X-Forwarded-For` 右侧末位是边界防火墙内网 IP（如 `192.168.1.1`）；
+   - `netbird-server` 从右向左剥离可信代理 IP，必须在 `config.yaml` 的 `server.reverseProxy` 同时配齐：
+     - `trustedHTTPProxies`：包含 Traefik 所在 Docker 网段 **与边界防火墙内网 IP `/32`**；
+     - `trustedPeers`：设为 Traefik 所在 Docker 网段（同时消除 `TrustedPeers contains 0.0.0.0/0` 告警）。
+   - 配好后外部 peer 的真实公网 IP 与 GeoIP（国家/城市）立刻恢复准确。
+
 ### relay 可达性（跨 VLAN 的关键）
 
-relay 必须有一个**所有 peer 都能到达的地址**。VLAN 隔离时唯一全局可达的是 WAN IP：
-公网/内网两份解析给同一个 `relay.<域>` 答案，内网 peer 走 hairpin。OPNsense 侧需要
-**Reflection for destination NAT** + **Automatic source NAT for Reflection** 同时开启——
-只开前者时回包源地址是内网 IP，客户端会丢弃（表现为 TCP 超时、UDP"漏"一个源地址不对的包）。
+relay 必须有一个**所有 peer 都能到达的地址**。采用边界 `os-nginx` 双栈监听后，公网/内网两份解析统一指向边界的多 WAN 双栈域名（`relay.<域>` → 边界 `9443/tcp+udp`）：
+- 外部 peer 走移动/电信任意可用 WAN IP；
+- 内网任意 VLAN peer 访问同一 WAN IP 直接命中边界本机监听（`This Firewall:9443`，需在对应内网 VLAN 放行 `TCP/UDP 9443 → This Firewall`），**无需 NAT 反射**，延迟 <1ms 且 UDP 回包源地址严格一致。
 
 ```mermaid
 flowchart LR
-    ext["外部 peer<br/>家里 / 出差"] -- "9443 tcp/udp" --> wan
-    lan["内网 peer<br/>任意 VLAN"] -- "同一地址 9443" --> wan
-    wan["边界 WAN IP<br/>:9443 → relay"] -- "DNAT + SNAT<br/>（反射）" --> relay["relay 容器<br/>.51:9443 / 3479"]
+    ext["外部 peer<br/>家里 / 出差"] -- "9443 tcp/udp<br/>（多 WAN 双栈）" --> bfw
+    lan["内网 peer<br/>任意 VLAN"] -- "同一域名 9443<br/>（直击 This Firewall）" --> bfw
+    bfw["边界防火墙 os-nginx<br/>0.0.0.0 / [::]:9443<br/>L4 Stream 透传"] -- "LAN 直连" --> relay["relay 容器<br/>部署主机:9443"]
     relay -- "WireGuard 帧" --> tgt["目标 peer"]
 ```
 
-> 不要改成「内网解析到 .51、公网解析到 WAN IP」：远端 peer 一旦拿到私网地址，就必须先有到
+> 不要改成「内网解析到部署主机私网 IP、公网解析到 WAN IP」：远端 peer 一旦拿到私网地址，就必须先有到
 > routing peer 的隧道才能连 relay，而隧道的建立又可能依赖 relay —— 死锁。
 
 ### 运维备注
