@@ -21,7 +21,7 @@
         <mxCell id="pipeline" value="&lt;b&gt;请求流水线（middleware chain）&lt;/b&gt;&lt;br/&gt;① 身份：WG 源 IP → peer 身份 + 组&lt;br/&gt;② 解析：模型 / 流式标记&lt;br/&gt;③ 路由+策略+配额+guardrail&lt;br/&gt;④ 剥离客户端认证头，注入 provider key&lt;br/&gt;⑤ 转发 → 响应计量 → 回写 usage" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#fff2cc;strokeColor=#d6b656;fontSize=10;align=left;spacingLeft=8;verticalAlign=middle" vertex="1" parent="1">
           <mxGeometry x="380" y="170" width="440" height="110" as="geometry" />
         </mxCell>
-        <mxCell id="server" value="&lt;b&gt;netbird-server 容器&lt;/b&gt;&lt;br/&gt;management + signal 一体&lt;br/&gt;控制面：providers / policies / limits / usage（sqlite）" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;fontSize=10;verticalAlign=middle" vertex="1" parent="1">
+        <mxCell id="server" value="&lt;b&gt;netbird-server 容器&lt;/b&gt;&lt;br/&gt;management + signal 一体&lt;br/&gt;控制面：providers / policies / limits / usage（PostgreSQL 16）" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;fontSize=10;verticalAlign=middle" vertex="1" parent="1">
           <mxGeometry x="380" y="300" width="440" height="70" as="geometry" />
         </mxCell>
         <mxCell id="dashboard" value="&lt;b&gt;dashboard 容器&lt;/b&gt;（管理 UI，仅供管理员）" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;fontSize=10;verticalAlign=middle" vertex="1" parent="1">

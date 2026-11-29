@@ -25,14 +25,14 @@ NetBird 全功能自建（VPN 管理 + **Agent Network** Beta）。管理面与 
 | `config.yaml` | 渲染参考模板（占位域名 + 3 个密钥洗成 `__GENERATE_AT_DEPLOY__`） | 只由机器人改 |
 | `dashboard.env` / `proxy.env` | 渲染参考件（占位域名；token 为 `__SET_ME__`） | 只由机器人改 |
 
-## 平台项目 env（**6 个全部必填**，缺一部署即失败）
+## 平台项目 env（**6 个登记项：5 个必填 + `JCR_REGISTRY` 可选**）
 
 | 变量 | 说明 | 形态示例 |
 |---|---|---|
 | `NETBIRD_DOMAIN` 🆕 | 管理面/endpoint 域名。compose 内 4 条 traefik 路由、dashboard 的 4 个 URL、proxy `NB_PROXY_DOMAIN`、relay `rels://relay.${NETBIRD_DOMAIN}:9443` 全部由它派生 | `vpn.company.example` |
-| `JCR_REGISTRY` 🆕 | 私服镜像 mirror 主机名。**只写主机名**（不带协议不带路径）。**可不设**：不设/空串时镜像回落 docker.io 官方源 | `registry.company.example` |
+| `JCR_REGISTRY` 🆕（可选） | 私服镜像 mirror 主机名。**只写主机名**（不带协议不带路径）。**可不设**：不设/空串时镜像回落 docker.io 官方源 | `registry.company.example` |
 | `NETBIRD_CERT_DIR` 🆕 | 宿主机上泛域名证书同步落盘目录（含 `fullchain.pem` + `key.pem`），bind 进 proxy（`/wildcard-certs`）与 relay（`/certs`）。**必须不带前导 `/`**（填 `etc/edge-certs`，不填 `/etc/edge-certs`）——compose 归一化 bind source 时按首字符判断是否绝对路径，写 `/${VAR}` 才能避开拼 cwd 的 bug（compose-go/paths/resolve.go:113） | `opt/traefik-certs/company.example` |
-| `NB_PROXY_TOKEN` | proxy 注册到管理面的 token。首次部署先填占位值（proxy 起不来属预期），拿到真 token 后替换重建（见 bootstrap 第 5 步） | `nbx_…` |
+| `NB_PROXY_TOKEN` | proxy 注册到管理面的 token。首次部署先填占位值（proxy 起不来属预期），拿到真 token 后替换重建（见 bootstrap 第 6 步） | `nbx_…` |
 | `NB_RELAY_AUTH_SECRET` | relay 与 management 的共享密钥。**必须与 config.yaml 里 `relays.secret`（= `server.authSecret`）同值**，错一个字符表现为 relay 健康但拒绝所有 peer | `openssl rand -base64 32 \| tr -d '='` |
 | `NB_PG_PASSWORD` 🆕 | `netbird-pg` 的 `netbird` 用户密码。容器首次 initdb 时由 `POSTGRES_PASSWORD` 消费；**必须与 config.yaml 里四个 store 的 DSN 中 password 同值**。`openssl rand -base64 24 \| tr -d '/+=' \| head -c 32` | 32 位无特殊符号串 |
 
@@ -83,31 +83,45 @@ NetBird 全功能自建（VPN 管理 + **Agent Network** Beta）。管理面与 
    两个文件名固定为 `fullchain.pem` + `key.pem`（override 环境变量钉死，改名要同步改）。
    ⚠️ relay 与 proxy 不同：**证书只在启动时读一次，每次续期后要
    `docker restart netbird-relay`**（proxy 有 certwatch 热加载，免介入）。
-3. **端口预检**（部署主机）：UDP 3479（STUN）、UDP 51821（proxy WG）、
-   TCP/UDP 9443（relay）未被占用：`ss -lunp | grep -E '3479|51821|9443'` 应为空。
-   （刻意避开默认 3478/51820：示例环境里它们被边界防火墙的 TURN 插件与其自带
-   NetBird 客户端占用；你的环境若没有冲突可自行调整，改动集中在 override。）
-4. **生成真实 `config.yaml` 并灌入命名卷**（用分支自带脚本，纯标准库、带断言，
-   杜绝手改 YAML/sed 的坑）：
+3. **端口预检**（部署主机）：同时检查 TCP 与 UDP，确认 UDP `51821`（proxy WG）、TCP/UDP `9443`（relay）未被占用：
+   `ss -tulnp | grep -E ':(51821|9443)\b'` 应为空。
+   （`51821` 刻意避开默认 `51820`——边界防火墙自带 NetBird 客户端占用；STUN 已统一由边界 `os-turnserver` 双栈 `3478/udp` + 公共 STUN 承担，部署主机 `relay` 容器不再开放 `3479/udp`。）
+4. **生成真实 `config.yaml` 并灌入命名卷**（**仅限首次空机 bootstrap / 灾备重建**；不会改动存量生产卷内已有配置。脚本纯标准库、带断言、默认生成 PostgreSQL 16 四库配置并原子写入 `0600` 权限）：
 
    ```bash
    curl -fsSL https://raw.githubusercontent.com/xyonium/compose/netbird/config.yaml -o config.yaml
    curl -fsSL https://raw.githubusercontent.com/xyonium/compose/netbird/scripts/bootstrap-config.py -o bootstrap-config.py
+   # 推荐先在当前 shell 导出 NB_PG_PASSWORD（与部署平台项目 env 保持同值）；若不设则脚本自动生成 32 位随机密码并打印
+   export NB_PG_PASSWORD="$(openssl rand -base64 24 | tr -d '/+=' | head -c 32)"
    python3 bootstrap-config.py <真实域名> config.yaml config.yaml \
      "$(docker network inspect reverse-proxy -f '{{(index .IPAM.Config 0).Subnet}}')" \
      <边界防火墙内网IP>/32
    # 脚本完成：占位域名全域替换、3 个随机密钥、trustedHTTPProxies（反代网段 + 边界透传 IP）
-   # 与 trustedPeers 写入、追加外部 stuns（边界双栈 3478 + 公共 STUN 冗余）与
+   # 与 trustedPeers 写入、PostgreSQL 16 四库（netbird / netbird_events / netbird_auth + accessLogStore）
+   # 配置生成、追加外部 stuns（边界双栈 3478 + 公共 STUN 冗余）与
    # relays（rels://relay.<域名>:9443，relays.secret 自动等于 authSecret）
    grep -c GENERATE config.yaml   # 必须为 0 再继续（server 对占位符会 FATL）：
                                   # decode encryption key: illegal base64 data
    docker volume create netbird_netbird_config
    docker run --rm -v netbird_netbird_config:/cfg -v "$PWD":/src alpine \
-     sh -c "cp /src/config.yaml /cfg/config.yaml"
+     sh -c "cp /src/config.yaml /cfg/config.yaml && chmod 600 /cfg/config.yaml"
    ```
 
-5. **部署平台建项目**（compose 用本分支 `docker-compose.yaml`；项目 env 先填
-   上表 5 个变量，`NB_PROXY_TOKEN` 可先用占位值）。待 netbird-server 正常后取真 token：
+5. **首次初始化 PostgreSQL 业务库**（`netbird-pg` 的 `pg_isready` healthy 仅表示服务可连，不代表两个附加库已建；**必须在首次启动 `netbird-server` 前以 `netbird` 用户建库**，确保 owner 为 `netbird`，否则后续 migration 会无权限或 `netbird-server` 持续重启直到补库完成）：
+
+   ```bash
+   # 先单独拉起 netbird-pg 并等待 healthy，再幂等创建 netbird_events 与 netbird_auth
+   docker compose up -d netbird-pg
+   # （若通过 Arcane 直接全栈建项目，先填上表 6 个 env 项拉起后立即执行下述建库，netbird-server 会在重启循环中自动恢复）
+   docker exec netbird-pg psql -U netbird -d netbird -tc \
+     "SELECT 1 FROM pg_database WHERE datname='netbird_events'" | grep -q 1 || \
+     docker exec netbird-pg psql -U netbird -d netbird -c "CREATE DATABASE netbird_events OWNER netbird;"
+   docker exec netbird-pg psql -U netbird -d netbird -tc \
+     "SELECT 1 FROM pg_database WHERE datname='netbird_auth'" | grep -q 1 || \
+     docker exec netbird-pg psql -U netbird -d netbird -c "CREATE DATABASE netbird_auth OWNER netbird;"
+   ```
+
+6. **部署平台建项目并注册 proxy token**（compose 用本分支 `docker-compose.yaml`；项目 env 填上表 6 个登记项，`JCR_REGISTRY` 可按需留空，`NB_PROXY_TOKEN` 首次先填占位值）。待 `netbird-server` 正常后取真 token：
 
    ```bash
    docker exec netbird-server /go/bin/netbird-server admin token create \
@@ -115,7 +129,7 @@ NetBird 全功能自建（VPN 管理 + **Agent Network** Beta）。管理面与 
    ```
 
    输出 `nbx_...` 填入项目 env `NB_PROXY_TOKEN`，重建项目（此前 proxy 起不来属预期）。
-6. **建首个管理员**：浏览器开 `https://netbird.your-domain.example/setup`（仅无用户时可见）。
+7. **建首个管理员**：浏览器开 `https://netbird.your-domain.example/setup`（仅无用户时可见）。
 
 ## Agent Network 验证
 
@@ -143,21 +157,21 @@ flowchart TB
     peer["公司 peer（NetBird client，员工/agent）"]
     vps["公网 VPS<br/>——————————————————————<br/>① L4 SNI 路由器 :443：按 ClientHello 分流<br/>② 访客反代（Caddy 类）:8003<br/>泛通配证书终结 → :8444"]
     pubproxy["VPS 上 netbird-public-proxy 容器<br/>——————————————————————<br/>内嵌 userspace netbird wg netstack<br/>（部署平台独立 compose 管理）"]
-    bfw["边界防火墙（公司）<br/>——————————————————————<br/>NetBird client 兼 routing peer<br/>L4 SNI sniffer：管理面 :10443 → 部署主机 traefik :443<br/>Networks 发布内网网段 + 资源域名 + ACL"]
-    d1["部署主机（内网控制面）<br/>——————————————————————<br/>traefik :443<br/>management+signal+dashboard :443<br/>relay+STUN :9443 (tcp/udp) + :3479 (udp)<br/>agent proxy :51821 (udp，WG 内）"]
+    bfw["边界防火墙（公司）<br/>——————————————————————<br/>NetBird client 兼 routing peer<br/>os-nginx L4 Stream：10443/tcp → traefik:443，9443/tcp+udp → relay:9443<br/>os-turnserver：双栈 STUN 3478/udp<br/>Networks 发布内网网段 + 资源域名 + ACL"]
+    d1["部署主机（内网控制面）<br/>——————————————————————<br/>traefik :443<br/>management+signal+dashboard :443<br/>netbird-pg（PostgreSQL 16，仅内网）<br/>relay :9443 (tcp/udp，内嵌 STUN 已关)<br/>agent proxy :51821 (udp，WG 内）"]
     dns1["内网权威 DNS（双机冗余）<br/>对内所有内网域名解析"]
     lanres["内网资源<br/>——————————————————————<br/>AI 网关 / 内部服务<br/>（访客 NB-pub 子域 → 指到具体服务）"]
-    unbound["边界 DNS（split-horizon）<br/>netbird.your-domain.example → 部署主机 :443<br/>（内网直连；断外网仍可管理）<br/>relay.netbird.your-domain.example → WAN IP<br/>（内网同样走 hairpin）"]
+    unbound["边界 DNS（split-horizon）<br/>netbird.your-domain.example → 部署主机 :443<br/>（内网直连；断外网仍可管理）<br/>relay.netbird.your-domain.example → 多 WAN 双栈<br/>（内网直击边界 os-nginx，无需 hairpin）"]
 
     pub -- "TLS: <服务>.nb-pub.example.com<br/>（公网 DNS）" --> vps
     vps -- "SNI :443 分流 + 终结" --> pubproxy
     pubproxy -- "WireGuard tunneled forward<br/>→ 内网资源 via routing peer" --> bfw
     pubproxy -. "内网 DNS 解析依赖：routing peer 上的<br/>内部 DNS（udp/53，由 ACL 放行）" .-> dns1
-    bfw -- "LAN SNI 透传 → traefik" --> d1
+    bfw -- "os-nginx L4 透传 → traefik" --> d1
     bfw --> lanres
     peer <-. "P2P WireGuard（打洞后）" .-> bfw
-    peer -. "relay 兜底：relay 域名解析到 WAN IP" .-> bfw
-    bfw -- "9443 tcp/udp → relay<br/>（反射：DNAT + 源 NAT）" --> d1
+    peer -. "relay 兜底 / STUN：边界多 WAN 双栈" .-> bfw
+    bfw -- "os-nginx Stream 9443 tcp/udp → relay" --> d1
     dns1 <-. "split-horizon DNS：<br/>netbird.your-domain.example → 部署主机:443 直连" .-> unbound
     d1 <-. "LAN 管理面回源（443）" .-> bfw
 ```
@@ -168,11 +182,12 @@ _图例：`-.` 虚线 = control/DNS；`-->` 实线带文字 = data path；VPS L4
 
 | 名称 | 谁可达 | 走的链路 | 证书来源 |
 |---|---|---|---|
-| 管理面（外部 peer） | 公司 NetBird client | `netbird.your-domain.example` → VPS L4 SNI 透传 → 边界 :10443 → 部署主机 traefik :443 | 部署主机 traefik 泛域名证书 |
+| 管理面（外部 peer） | 公司 NetBird client | `netbird.your-domain.example` → VPS L4 SNI 透传 → 边界 `os-nginx :10443` → 部署主机 traefik :443 | 部署主机 traefik 泛域名证书 |
 | 管理面（内网 peer） | 公司内网设备 | 内网 DNS 直连部署主机 traefik | 同上 |
 | 访客面（browser） | 任意 internet 浏览器 | `<服务>.nb-pub.example.com` → VPS 反代 → VPS netbird-public-proxy → WG → routing peer → 内网资源 | VPS 反代自己的泛通配证书 |
 | Agent Network endpoint | agent 机上 NetBird client（overlay only） | 本机 WG peer → proxy :8443 | `NETBIRD_CERT_DIR` 泛域名证书（热加载） |
-| relay + STUN | 任何 peer | `relay.netbird.your-domain.example:9443` + `3479/udp` → 边界映射 → relay 容器（内网 peer 走 hairpin，需反射 + 源 NAT） | 同目录证书（**启动读一次，续期后要重启**） |
+| relay | 任何 peer | `relay.netbird.your-domain.example:9443` → 边界 `os-nginx` L4 Stream 透传 → relay 容器（内网直击边界本机监听，无需 hairpin） | 同目录证书（**启动读一次，续期后要重启**） |
+| STUN | 任何 peer | 边界 `os-turnserver` 双栈 `3478/udp` + 外部公共 STUN（miwifi / cloudflare）冗余 | 免证书（免密 STUN Binding） |
 
 **routing peer（必要依赖）**：边界防火墙上的 NetBird client 配成 Networks 的
 routing peer——发布内网目标资源（建议按域名资源 + 内网权威 DNS 两条 host 资源配），
@@ -202,11 +217,15 @@ draw.io 可编辑源文件（脱敏版）：[docs/final-architecture.drawio](doc
   而 dashboard 自动生成的 CSP 只会写入 auth 与 management 主机（且把 management 的端口削掉），
   独立子域 + 9443 的 relay 不在策略里就被浏览器静默拒绝拨号——现象是"一直连不上"、
   服务端无连接日志、临时 peer 残留（`DeletePeers: context canceled`）。relay 地址变更需同步改此行。
-- dashboard 的 `NETBIRD_WASM_PATH` 钉到 `v0.81.4`：浏览器客户端 wasm 的默认版本由 dashboard
-  镜像决定（v2.95.0 → v0.76.3），比 server 0.81.3 / peer 0.81.4 落后 5 个小版本。症状是 RDP
-  走到 NLA(CredSSP) 就冻住 90 秒后被 RST，Windows 侧一条 4625 都没有（wasm 里 Go 事件循环
-  被阻塞，日志时间戳整体后移）。升级 dashboard/server 后要同步抬这个版本号；若 RDP 页面
-  出现 JS 桥与 wasm 不匹配的异常，删掉该行即回落到镜像默认版本。
+- 存储后端：`netbird-pg`（PostgreSQL 16，不暴露宿主端口），`netbird-server` 通过
+  `depends_on: { netbird-pg: { condition: service_healthy } }` 等待 PG 就绪后再启动。
+- 独立 `relay` 容器仅负责 `9443/tcp+udp` 中继（`NB_ENABLE_STUN=false`，已移除旧 `3479/udp` 端口映射；STUN 统一由边界 `os-turnserver :3478` + 公共 STUN 承担）。
+- dashboard 的 `NETBIRD_WASM_PATH` 自动与 server 同步钉版：override 声明
+  `https://pkgs.netbird.io/wasm/client/latest`，由 `sync-netbird.yml` 在 `pin_mode=latest`
+  时按刚钉好的 `netbird-server@<digest>` OCI 注解（`org.opencontainers.image.version`）推导
+  `vX.Y.Z` 并 HTTP `HEAD` 验真后写死进 `docker-compose.yaml`（`pin_mode=keep` 时保留旧产物版本；
+  若在 override 手写固定 `vX.Y.Z`，两种模式均尊重手写值）。历史教训：wasm 落后 server 会导致
+  浏览器 RDP 在 NLA(CredSSP) 冻住 90 秒后被 RST，且新版内置 VNC 需要 `>=v0.84.0` wasm。
 
 ## 功能清单与实现要点
 
@@ -214,7 +233,7 @@ draw.io 可编辑源文件（脱敏版）：[docs/final-architecture.drawio](doc
 
 | 能力 | 状态 | 实现要点 |
 |---|---|---|
-| 管理面/信令/relay/STUN 自建 | ✅ | 单容器 `netbird-server`（management+signal）+ 独立 `relay`（TLS 9443）+ STUN（3479）；traefik 把 `/ws-proxy/`、`/relay`、`/api`、`/oauth2` 转给 server |
+| 管理面/信令/relay/STUN 自建 | ✅ | 单容器 `netbird-server`（management+signal，PG 16 存储）+ 独立 `relay`（TLS 9443，`NB_ENABLE_STUN=false`）+ 边界 `os-turnserver` 双栈 STUN（3478）与公共 STUN 冗余；traefik 把 `/ws-proxy/`、`/relay`、`/api`、`/oauth2` 转给 server |
 | 内嵌 IdP | ✅ | 单容器自带 Dex，`/oauth2` 由 traefik 反代，`/setup` 建首个管理员 |
 | Setup Key | ✅ | 3 个 key；批量入网交给 MDM/脚本，不要在面板手点 |
 | Networks + routing peer | ✅ | OPNsense 做 routing peer 发布内网资源；ACL 按组放行，DNS 至少放 UDP 53 |
@@ -337,13 +356,61 @@ flowchart LR
 provider key 只存服务端，客户端永远拿不到（keyless）。
 draw.io 可编辑源文件（脱敏版）：[docs/proxy-architecture.drawio](docs/proxy-architecture.drawio)。
 
-## 回滚
+## 升级与回滚 Runbook
 
-- sync 引入上游不兼容变更：workflow 哨兵会失败且不提交，线上不动。
-- 分支历史经安全清洗重建（单 commit）：**digest 回滚链不再存在**。需要回退
-  上游版本时，在部署平台把项目切回旧版 `docker-compose.yaml`（平台侧有部署历史），
-  或临时手改 `docker-compose.yaml` 里的镜像 digest（上游 Docker Hub 查历史 digest
-  并改回 `${JCR_REGISTRY:-docker.io}${JCR_REGISTRY:+/docker}/netbirdio/<repo>@sha256:…`）后重建项目。
+> ⚠️ **不可逆数据库迁移警告**：升级跨越 `v0.83.0`（PR #8426 拆分 `peer_connections` / `management_instances` 表并回填）与 `v0.84.0`（PR #8541 新增 `hardware_uuid` 列）等版本时，**只切回旧镜像 digest 无法干净回滚**，必须同步还原升级前的 PostgreSQL 备份。
+
+### 受控升级步骤（严禁在未停自动 sync / 未备份前直接跑 `pin_mode=latest`）
+
+1. **暂停 Arcane 自动 GitOps Sync**：防止 `@every 500m` 周期在维护窗口外自动拉起重建或部署。
+2. **记录升级前基线并做冷一致性备份（部署主机执行，备份落盘在 PG 容器与数据卷之外）**：
+
+   ```bash
+   BACKUP_DIR="/opt/backups/netbird-$(date +%F-%H%M)"
+   mkdir -p "$BACKUP_DIR" && chmod 700 "$BACKUP_DIR"
+
+   # 记录升级前 4 个镜像 digest 与 compose 状态
+   docker inspect --format '{{.Name}} {{.Config.Image}} {{.Image}}' \
+     netbird-server netbird-dashboard netbird-proxy netbird-relay > "$BACKUP_DIR/images.txt"
+
+   # 备份命名卷内真实 config.yaml（含不可轮换的 store.encryptionKey、secrets 与四库 DSN）
+   docker run --rm -v netbird_netbird_config:/cfg:ro -v "$BACKUP_DIR":/out alpine \
+     cp /cfg/config.yaml /out/config.yaml && chmod 600 "$BACKUP_DIR/config.yaml"
+
+   # 停止 netbird-server 写入，避免 pg_dumpall 跨三库（netbird / netbird_events / netbird_auth）快照不一致
+   docker stop netbird-server
+   docker exec netbird-pg pg_dumpall -U netbird > "$BACKUP_DIR/pg-all.sql"
+   chmod 600 "$BACKUP_DIR/pg-all.sql"
+   test -s "$BACKUP_DIR/pg-all.sql" && grep -q "CREATE DATABASE netbird_auth" "$BACKUP_DIR/pg-all.sql"
+   # （推荐）用临时 postgres:16-alpine 容器抽验 pg-all.sql 可无错导入
+   ```
+
+3. **触发受控版本同步（锁死目标版本，避免备份窗口内上游发新版混入未审核迁移）**：
+
+   ```bash
+   # 仅合并结构变更（不升级镜像与 WASM）：
+   gh workflow run sync-netbird.yml --ref main -f pin_mode=keep
+
+   # 受控升级到已审核版本（注意：server/proxy/relay tag 无前导 v，dashboard tag 带前导 v）：
+   gh workflow run sync-netbird.yml --ref main \
+     -f pin_mode=latest \
+     -f target_server_version=0.84.0 \
+     -f target_dashboard_version=v2.100.0
+   ```
+
+4. **审核生成的 `docker-compose.yaml` diff**，确认 4 个 `@sha256:` digest 与 `NETBIRD_WASM_PATH` 符合预期。
+5. **在 Arcane UI 手动点 Sync 部署并核验**：
+   - `docker logs netbird-server`：确认迁移成功（无 `cipher: message authentication failed` / SQL 报错）；
+   - Dashboard 验证：Peers 在线状态、外置 Authentik 登录、Agent Network 调用与 Access Log `REASON` 列、浏览器 RDP/VNC 拨号。
+6. **核验无误后再恢复 Arcane 自动 GitOps Sync**。
+
+### 回滚步骤
+
+1. **先暂停 Arcane 自动 GitOps Sync**（否则自动 sync 会把新版 `docker-compose.yaml` 再次推回）。
+2. **停止 `netbird-server`（及按需停止 `proxy`）**，切断数据库写入。
+3. **恢复升级前 PostgreSQL 备份**（在 `netbird-pg` 清空/重建三库后导入 `$BACKUP_DIR/pg-all.sql`，确保角色与 `netbird` / `netbird_events` / `netbird_auth` 一致）并确认 `netbird_netbird_config` 卷内 `config.yaml` 与升级前一致。
+4. **回退 `netbird` 分支 `docker-compose.yaml`**（`git revert` 对应 sync commit 或在 Arcane 切回旧版部署历史）后手动点 Sync 重建。
+5. **验证恢复正常后再恢复 Arcane 自动 GitOps Sync**。
+
 - 关闭 Agent Network：`docker-compose.portainer.yaml` 删掉
-  `NETBIRD_AGENT_NETWORK_ENABLED` 与 proxy 定制，等下次 sync 或直接手改
-  `docker-compose.yaml` 重建（数据在 `netbird_*` 卷里，随时可加回）。
+  `NETBIRD_AGENT_NETWORK_ENABLED` 与 proxy 定制，跑 `pin_mode=keep` 合并后重建（数据在 `netbird_*` 卷里，随时可加回）。

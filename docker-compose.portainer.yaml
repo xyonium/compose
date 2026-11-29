@@ -14,8 +14,10 @@
 #   5. proxy 私有模式：无 traefik 路由（agent 流量走 WG 隧道直连），
 #      ACME 关闭，TLS 用泛域名证书目录（${NETBIRD_CERT_DIR} 挂载，certwatch 热加载）
 #
-# 平台项目 env 必填 5 个：NETBIRD_DOMAIN / JCR_REGISTRY / NETBIRD_CERT_DIR
-#   / NB_PROXY_TOKEN / NB_RELAY_AUTH_SECRET（合并产物 --no-interpolate，模板原样保留）
+# 平台项目 env 共 6 个登记项（5 个必填 + JCR_REGISTRY 可选）：
+#   NETBIRD_DOMAIN / JCR_REGISTRY（可选）/ NETBIRD_CERT_DIR /
+#   NB_PROXY_TOKEN / NB_RELAY_AUTH_SECRET / NB_PG_PASSWORD
+#  （合并产物 --no-interpolate，模板原样保留）
 
 name: netbird
 
@@ -43,12 +45,14 @@ services:
       # 独立子域 + 9443，不在策略里 → 浏览器静默拒绝拨号，表现就是“一直连不上”，
       # 服务端一条连接日志都没有。此处按 relay 实际地址放行（relay 地址变了要同步改）。
       NETBIRD_CSP: wss://relay.${NETBIRD_DOMAIN}:9443
-      # 浏览器客户端 wasm 版本：dashboard v2.95.0 默认拉 v0.76.3，与 server 0.81.3 /
-      # peer 0.81.4 差 5 个小版本。症状：RDP 在 CredSSP(NLA) 阶段客户端冻住 90 秒
-      # （wg 握手日志的时间戳被整体推迟 90 秒 = Go/WASM 事件循环被阻塞），随后被服务端
-      # RST，且 Windows 侧完全没有 4625 记录。对齐到与 server 同代的 v0.81.4。
-      # ⚠️ 若出现 dashboard 的 RDP 页面异常（JS 桥与 wasm 不匹配），删掉本行即回落 0.76.3。
-      NETBIRD_WASM_PATH: https://pkgs.netbird.io/wasm/client/v0.81.4
+      # 浏览器客户端 wasm 版本：历史教训——dashboard 镜像默认 wasm 若大幅落后 server，
+      # 浏览器 RDP 在 CredSSP(NLA) 阶段会冻住 90 秒后被 RST，且新版 VNC 需要 ≥v0.84.0 wasm。
+      # 此处声明 latest，由 main 的 sync-netbird.yml 在生成 docker-compose.yaml 时自动钉死：
+      #   - pin_mode=latest：按刚钉好的 netbird-server@<digest> OCI 注解版本推导 vX.Y.Z
+      #     并 HTTP HEAD 验证 CDN 可达后写死进 docker-compose.yaml，保证与 server 严格同代；
+      #   - pin_mode=keep  ：沿用旧 docker-compose.yaml 里已钉的版本，不静默漂移；
+      #   - 紧急人工钉版   ：把本行直接改成具体版本号（如 .../v0.84.0），bot 两种模式均尊重手写值。
+      NETBIRD_WASM_PATH: https://pkgs.netbird.io/wasm/client/latest
     labels:
       # 上游渲染的 router label 含真实域名——按同 key 全覆盖为 ${NETBIRD_DOMAIN}
       # 模板（compose label 合并按 key 后者胜），同时补 web 入口跳转
@@ -95,7 +99,13 @@ services:
 
   netbird-server:
     image: ${JCR_REGISTRY:-docker.io}${JCR_REGISTRY:+/docker}/netbirdio/netbird-server:latest
-    # STUN 移到 relay 容器（config.yaml 里配了外部 stuns/relays 后内嵌 STUN/relay 自动关闭）
+    # 等待 PostgreSQL 就绪再启动（避免重建/重启时抢跑连库失败；首次部署仍需确保
+    # netbird_events / netbird_auth 两库已 CREATE，见 README）
+    depends_on:
+      netbird-pg:
+        condition: service_healthy
+    # STUN 由边界防火墙 os-turnserver(3478) + 公共 STUN 承担，relay 走独立容器
+    # （config.yaml 配了外部 stuns/relays 后内嵌 STUN/relay 自动关闭）
     ports: !reset null
     # !override 整体替换上游 volumes：./config.yaml bind → netbird_config 命名卷
     volumes: !override
@@ -108,17 +118,17 @@ services:
       - "traefik.http.routers.netbird-grpc.rule=Host(`${NETBIRD_DOMAIN}`) && (PathPrefix(`/signalexchange.SignalExchange/`) || PathPrefix(`/management.ManagementService/`) || PathPrefix(`/management.ProxyService/`))"
       - "traefik.http.routers.netbird-backend.rule=Host(`${NETBIRD_DOMAIN}`) && (PathPrefix(`/relay`) || PathPrefix(`/ws-proxy/`) || PathPrefix(`/api`) || PathPrefix(`/oauth2`))"
 
-  # 外部 relay + STUN（官方 scaling 指南形态）：经边界防火墙端口映射对外，
-  # 不占 443/80；TLS 用宿主同步的泛域名证书（${NETBIRD_CERT_DIR}：
-  # 证书只在启动时读一次，每次续期后要 docker restart 该容器）
+  # 外部 relay（官方 scaling 指南形态）：经边界防火墙 os-nginx L4 Stream 透传对外，
+  # 不占 443/80；内嵌 STUN 已关闭（STUN 由边界 os-turnserver 双栈 3478 + 公共 STUN 承担）；
+  # TLS 用宿主同步的泛域名证书（${NETBIRD_CERT_DIR}：证书只在启动时读一次，
+  # 每次续期后要 docker restart 该容器）
   relay:
     image: ${JCR_REGISTRY:-docker.io}${JCR_REGISTRY:+/docker}/netbirdio/relay:latest
     container_name: netbird-relay
     restart: unless-stopped
     ports:
-      - '9443:9443/tcp'   # relay WebSocket（边界映射 9443/tcp → 部署主机）
+      - '9443:9443/tcp'   # relay WebSocket（边界 os-nginx Stream 9443/tcp → 部署主机）
       - '9443:9443/udp'   # relay QUIC（同端口 UDP，Docker 不会自动带，必须显式）
-      - '3479:3479/udp'   # 内嵌 STUN（刻意避开默认 3478，本例被边界设备的 TURN 占用）
     environment:
       NB_LOG_LEVEL: info
       NB_LISTEN_ADDRESS: :9443
@@ -127,8 +137,8 @@ services:
       NB_AUTH_SECRET: ${NB_RELAY_AUTH_SECRET}
       NB_TLS_CERT_FILE: /certs/fullchain.pem
       NB_TLS_KEY_FILE: /certs/key.pem
-      NB_ENABLE_STUN: "true"
-      NB_STUN_PORTS: "3479"
+      # 内嵌 STUN 显式关闭（STUN 已统一由边界 os-turnserver :3478 + 外部公共 STUN 提供）
+      NB_ENABLE_STUN: "false"
     volumes:
       # 证书 bind 用长语法——短语法 ${VAR}:/path 会被 compose 归一化成 named volume
       # （docker compose 对插值 shorthand 的类型猜测缺陷，sync 实跑后才暴露）
