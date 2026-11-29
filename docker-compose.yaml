@@ -21,10 +21,10 @@ services:
       NETBIRD_CSP: wss://relay.${NETBIRD_DOMAIN}:9443
       NETBIRD_MGMT_API_ENDPOINT: https://${NETBIRD_DOMAIN}
       NETBIRD_MGMT_GRPC_API_ENDPOINT: https://${NETBIRD_DOMAIN}
-      NETBIRD_WASM_PATH: https://pkgs.netbird.io/wasm/client/v0.81.4
+      NETBIRD_WASM_PATH: https://pkgs.netbird.io/wasm/client/v0.84.0
       NGINX_SSL_PORT: "443"
       USE_AUTH0: "false"
-    image: ${JCR_REGISTRY:-docker.io}${JCR_REGISTRY:+/docker}/netbirdio/dashboard@sha256:340b13c00b84349572a2acc5605e907cb09250a9e6461c757097eabdb8e02f2c
+    image: ${JCR_REGISTRY:-docker.io}${JCR_REGISTRY:+/docker}/netbirdio/dashboard@sha256:0b06599c1ce9b91448faf3fae682fe66603c67034b2bd093dc66165283d031cd
     labels:
       - traefik.enable=true
       - traefik.http.routers.netbird-dashboard.rule=Host(`${NETBIRD_DOMAIN}`)
@@ -73,7 +73,11 @@ services:
       - --config
       - /etc/netbird/config.yaml
     container_name: netbird-server
-    image: ${JCR_REGISTRY:-docker.io}${JCR_REGISTRY:+/docker}/netbirdio/netbird-server@sha256:7b5b53b2dc8bc25639f791cf72d47cf86911894ff3f8a97cb79bab9be958109c
+    depends_on:
+      netbird-pg:
+        condition: service_healthy
+        required: true
+    image: ${JCR_REGISTRY:-docker.io}${JCR_REGISTRY:+/docker}/netbirdio/netbird-server@sha256:e439e43e8db328656baeafe124939cfdac3a71cc38fcad9b44deefe0e84a5ede
     labels:
       - traefik.enable=true
       - traefik.http.routers.netbird-grpc.rule=Host(`${NETBIRD_DOMAIN}`) && (PathPrefix(`/signalexchange.SignalExchange/`) || PathPrefix(`/management.ManagementService/`) || PathPrefix(`/management.ProxyService/`))
@@ -125,7 +129,7 @@ services:
       NB_PROXY_PROXY_PROTOCOL: "false"
       NB_PROXY_TOKEN: ${NB_PROXY_TOKEN}
       NB_PROXY_WG_PORT: "51821"
-    image: ${JCR_REGISTRY:-docker.io}${JCR_REGISTRY:+/docker}/netbirdio/reverse-proxy@sha256:cc0deaed250ca1332e28f40caca780055cdda7871750cb020478f6fe96e1f6d7
+    image: ${JCR_REGISTRY:-docker.io}${JCR_REGISTRY:+/docker}/netbirdio/reverse-proxy@sha256:95e300535962fc103247539824ca216f7c2deb27f5d7c95cc4931d7d2a85556b
     labels:
       - traefik.enable=false
     logging:
@@ -154,14 +158,13 @@ services:
     container_name: netbird-relay
     environment:
       NB_AUTH_SECRET: ${NB_RELAY_AUTH_SECRET}
-      NB_ENABLE_STUN: "true"
+      NB_ENABLE_STUN: "false"
       NB_EXPOSED_ADDRESS: rels://relay.${NETBIRD_DOMAIN}:9443
       NB_LISTEN_ADDRESS: :9443
       NB_LOG_LEVEL: info
-      NB_STUN_PORTS: "3479"
       NB_TLS_CERT_FILE: /certs/fullchain.pem
       NB_TLS_KEY_FILE: /certs/key.pem
-    image: ${JCR_REGISTRY:-docker.io}${JCR_REGISTRY:+/docker}/netbirdio/relay@sha256:8f6b9e4193653ede89e83dd4aa4e2cf2562579b3e2481dcf259a7ab28bcd5fa1
+    image: ${JCR_REGISTRY:-docker.io}${JCR_REGISTRY:+/docker}/netbirdio/relay@sha256:a6f26047934d0a9cf03e644e91f37c4816366ccd0e755347c8b00b2619e86a3f
     networks:
       default: null
     ports:
@@ -173,10 +176,6 @@ services:
         protocol: udp
         published: "9443"
         target: 9443
-      - mode: ingress
-        protocol: udp
-        published: "3479"
-        target: 3479
     restart: unless-stopped
     volumes:
       - read_only: true
