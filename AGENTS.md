@@ -12,7 +12,7 @@ compose/文档/workflow 前先过这一关：
 1. **env 化是默认**：部署时才知道的值（外部域名、私服 registry、证书目录、WG 端口等），
    在 `docker-compose.portainer.yaml` 里写成 `${VAR}`，由部署平台项目 env 注入；
    分支 README 放凭据表列出。机器人 sync 时 `--no-interpolate` 保留模板
-   （范式见 netbird 分支及其 README 的 5 env 表）。
+   （范式见 netbird 分支及其 README 的 env 凭据表）。
    **registry 用条件前缀，JCR_REGISTRY 可不设**（2026-10-24 起，compose 插值
    `:-`/`+` 组合，已在 runner 实测）：docker hub 镜像写
    `${JCR_REGISTRY:-docker.io}${JCR_REGISTRY:+/docker}/<repo>`，ghcr 镜像写
@@ -199,31 +199,32 @@ firecrawl-mcp 的启动 patch 藏在 `node -e '...'` 单引号体里，改后必
 
 NetBird 全功能（VPN 管理 + Agent Network Beta）。**分支经安全清洗重建（2026-10，
 单 commit 起点）**：域名、拓扑、IP、主机名一律不入库，占位域名为
-`netbird.example.com`，真实域名部署时走项目 env `${NETBIRD_DOMAIN}`。三文件模式的
+`netbird.your-domain.example`，真实域名部署时走项目 env `${NETBIRD_DOMAIN}`。三文件模式的
 变体（四文件），上游同步机制与其他分支不同：
 
-- **上游无静态 compose**：`sync-netbird.yml` source 官方 `getting-started.sh`
-  （`sed` 去掉末尾 `init_environment` 入口）只调渲染函数生成文件——不起容器、不部署。
+- **上游无静态 compose + 受控升级**：`sync-netbird.yml` 支持 `pin_mode`（`keep` 默认，保留既有上游产物/digest/WASM 只合并 override；`latest` 刷新上游模板并升级镜像与 WASM）以及可选 `target_server_version`（无前导 `v`，如 `0.84.0`）/ `target_dashboard_version`（带前导 `v`，如 `v2.100.0`）锁定目标版本。`latest` 模式下 source 官方 `getting-started.sh`（`sed` 去掉末尾 `init_environment` 入口）只调渲染函数生成文件——不起容器、不部署。
   渲染两次：option 1（外部 traefik）出 `docker-compose.upstream.yaml`；
   option 0+proxy 出完整栈，yq 提取 proxy 服务为 `docker-compose.upstream-proxy.yaml`。
   proxy 定义因此始终跟踪上游，非手抄。**渲染用占位域名**——上游产物天然脱敏；
   bot 步骤末尾有 leakage gate 总闸（见安全原则第 3 条）。
-- **域名/私仓/证书路径全 env 化**：override 把上游 4 组 traefik router label 按同 key
-  全覆盖为 `` Host(`${NETBIRD_DOMAIN}`) ``；4 个镜像走 `${JCR_REGISTRY}`；泛域名证书
+- **浏览器 WASM 自动钉版**：override 里 `NETBIRD_WASM_PATH` 写 `https://pkgs.netbird.io/wasm/client/latest`，`sync-netbird.yml` 在 `pin_mode=latest` 时按刚钉好的 `netbird-server@<digest>` OCI 注解 `org.opencontainers.image.version` 推导 `vX.Y.Z` 并 HTTP `HEAD` 验真后写死进 `docker-compose.yaml`；`pin_mode=keep` 时沿用旧产物版本（override 若手写具体 `vX.Y.Z` 则两种模式均尊重手写值）。
+- **域名/私仓/证书路径/数据库全 env 化**：override 把上游 4 组 traefik router label 按同 key
+  全覆盖为 `` Host(`${NETBIRD_DOMAIN}`) ``；4 个 netbirdio 镜像与 `netbird-pg`（PostgreSQL 16，`netbird-server` 通过 `depends_on: service_healthy` 等待）走 `${JCR_REGISTRY}` 条件前缀；泛域名证书
   目录走 `${NETBIRD_CERT_DIR}`。合并产物 `--no-interpolate` 保留模板，由部署平台
-  项目 env 注入。**平台项目 env 必填 5 个**：`NETBIRD_DOMAIN` / `JCR_REGISTRY` /
-  `NETBIRD_CERT_DIR` / `NB_PROXY_TOKEN` / `NB_RELAY_AUTH_SECRET`（详见分支 README 凭据表）。
+  项目 env 注入。**平台项目 env 6 个登记项（5 个必填 + `JCR_REGISTRY` 可选）**：`NETBIRD_DOMAIN` / `JCR_REGISTRY`（可选） /
+  `NETBIRD_CERT_DIR` / `NB_PROXY_TOKEN` / `NB_RELAY_AUTH_SECRET` / `NB_PG_PASSWORD`（详见分支 README 凭据表）。
 - **密钥外置**：`config.yaml` 三个随机密钥洗成占位符入库（上游不支持 env 展开），
-  真实文件由 `scripts/bootstrap-config.py <真实域名>` 全域替换占位域名后灌
-  `netbird_config` 命名卷；`NB_PROXY_TOKEN` 两阶段 bootstrap（先部署再
+  首次部署由 `scripts/bootstrap-config.py <真实域名>` 全域替换占位域名并生成 PostgreSQL 四库配置后灌
+  `netbird_config` 命名卷（仅限首次 bootstrap，不影响存量生产卷）；`NB_PROXY_TOKEN` 两阶段 bootstrap（先部署再
   `admin token create` 换真 token）。
 - traefik 固定证书风格（渲染时 `NETBIRD_TRAEFIK_CERTRESOLVER=` 留空，只出 `tls=true`）；
   override 只补 web 入口 `http2https` 跳转。
 - proxy 私有模式（`NB_PROXY_PRIVATE=true`）：**无任何 traefik 路由**，agent 流量走
   WireGuard 隧道直连 proxy（身份=WG 源 IP 映射）；TLS 用 `${NETBIRD_CERT_DIR}` 泛域名
   证书 bind 进 `/wildcard-certs`。ACME/pp-v2 都关闭。
+- relay 容器仅承担 `9443/tcp+udp` 中继（`NB_ENABLE_STUN=false`，STUN 由边界 `os-turnserver :3478` + 公共 STUN 提供）。
 - 反向哨兵是重点：合并产物不得出现 `./config.yaml` bind、内建 traefik、certresolver、
-  `HostSNI(*)`、pp-v2、env_file、`NETBIRD_AGENT_NETWORK_ONLY`、任何真实域名。
+  `HostSNI(*)`、pp-v2、env_file、`NETBIRD_AGENT_NETWORK_ONLY`、浮动 `/wasm/client/latest`、relay 3479 端口、任何真实域名。
 
 ## 参考档案
 

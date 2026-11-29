@@ -7,10 +7,12 @@ name: Sync netbird compose
 #   2. docker-compose.upstream-proxy.yaml <- 脚本 option 0+proxy 渲染后 yq 提取的 proxy 片段
 #                                            （端口绑定收敛 127.0.0.1，仅作参考件）
 #   3. config.yaml / dashboard.env / proxy.env <- 渲染参考件（占位域名；密钥/token 洗成占位符）
-#   4. docker-compose.yaml                <- 三文件预合并产物，4 个 netbirdio 镜像钉 digest
-#                                            （--no-interpolate 保留 ${...} 模板，bot 生成，
-#                                             部署平台项目 env 注入：NETBIRD_DOMAIN / JCR_REGISTRY /
-#                                             NETBIRD_CERT_DIR / NB_PROXY_TOKEN / NB_RELAY_AUTH_SECRET）
+#   4. docker-compose.yaml                <- 三文件预合并产物，4 个 netbirdio 镜像钉 digest，
+#                                            dashboard 的 NETBIRD_WASM_PATH 同步钉到与 netbird-server
+#                                            一致的版本（--no-interpolate 保留 ${...} 模板，bot 生成，
+#                                            部署平台项目 env 6 项：NETBIRD_DOMAIN / JCR_REGISTRY（可选）/
+#                                            NETBIRD_CERT_DIR / NB_PROXY_TOKEN / NB_RELAY_AUTH_SECRET /
+#                                            NB_PG_PASSWORD）
 # 全部自定义只放 docker-compose.portainer.yaml——其余文件永远不要手改。
 # 定时任务只跑默认分支，所以本文件放 main，checkout/推送的目标是 netbird 分支。
 
@@ -20,6 +22,23 @@ on:
   # schedule:
   #   - cron: "27 4 5 * *" # 每月 5 日 04:27 UTC（北京 12:27）
   workflow_dispatch:
+    inputs:
+      pin_mode:
+        description: '策略：keep=保留分支既有上游文件、镜像 digest 与 WASM 版本（仅合入 override 结构变更，默认防误升）；latest=刷新上游模板并升级镜像与 WASM'
+        required: true
+        default: 'keep'
+        type: choice
+        options: ['keep', 'latest']
+      target_server_version:
+        description: '可选（仅 pin_mode=latest）：锁定 netbird-server/reverse-proxy/relay 目标 tag（无前导 v，如 0.84.0），同时拉取对应 release 的 getting-started.sh；留空则取 latest'
+        required: false
+        default: ''
+        type: string
+      target_dashboard_version:
+        description: '可选（仅 pin_mode=latest）：锁定 dashboard 目标 tag（带前导 v，如 v2.100.0）；留空则取 latest'
+        required: false
+        default: ''
+        type: string
 
 permissions:
   contents: write
@@ -30,17 +49,48 @@ concurrency:
 jobs:
   sync:
     runs-on: ubuntu-latest
+    env:
+      PIN_MODE: ${{ inputs.pin_mode || 'keep' }}
+      TARGET_SERVER_VERSION: ${{ inputs.target_server_version || '' }}
+      TARGET_DASHBOARD_VERSION: ${{ inputs.target_dashboard_version || '' }}
     steps:
+      - name: Validate workflow inputs
+        run: |
+          set -euo pipefail
+          case "${PIN_MODE}" in
+            keep|latest) ;;
+            *) echo "::error::invalid pin_mode: ${PIN_MODE}"; exit 1 ;;
+          esac
+          if [[ "${PIN_MODE}" == "keep" && ( -n "${TARGET_SERVER_VERSION}" || -n "${TARGET_DASHBOARD_VERSION}" ) ]]; then
+            echo "::error::target_server_version / target_dashboard_version 仅允许与 pin_mode=latest 配合使用"
+            exit 1
+          fi
+          if [[ -n "${TARGET_SERVER_VERSION}" ]] && ! [[ "${TARGET_SERVER_VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.]+)?$ ]]; then
+            echo "::error::target_server_version 应为不带前导 v 的版本号（如 0.84.0），实际: ${TARGET_SERVER_VERSION}"
+            exit 1
+          fi
+          if [[ -n "${TARGET_DASHBOARD_VERSION}" ]] && ! [[ "${TARGET_DASHBOARD_VERSION}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.]+)?$ ]]; then
+            echo "::error::target_dashboard_version 应为带前导 v 的版本号（如 v2.100.0），实际: ${TARGET_DASHBOARD_VERSION}"
+            exit 1
+          fi
+          echo "inputs OK: pin_mode=${PIN_MODE}, target_server=${TARGET_SERVER_VERSION:-latest}, target_dashboard=${TARGET_DASHBOARD_VERSION:-latest}"
+
       - name: Check out netbird branch
         uses: actions/checkout@v4
         with:
           ref: netbird
 
       - name: Render upstream artifacts from official installer script
+        if: ${{ (inputs.pin_mode || 'keep') == 'latest' }}
         run: |
           set -euo pipefail
-          curl -fsSL https://github.com/netbirdio/netbird/releases/latest/download/getting-started.sh \
-            -o /tmp/nb-gs.sh
+          if [[ -n "${TARGET_SERVER_VERSION}" ]]; then
+            GS_URL="https://github.com/netbirdio/netbird/releases/download/v${TARGET_SERVER_VERSION}/getting-started.sh"
+          else
+            GS_URL="https://github.com/netbirdio/netbird/releases/latest/download/getting-started.sh"
+          fi
+          echo "Downloading installer script from ${GS_URL}"
+          curl -fsSL --retry 3 --retry-delay 2 --retry-all-errors "${GS_URL}" -o /tmp/nb-gs.sh
           # 去掉末尾唯一入口 init_environment，source 后只调渲染函数——
           # 不碰 docker daemon、不起容器、不等待就绪（域名指向生产机，等待循环会死等）
           sed -i 's/^init_environment$//' /tmp/nb-gs.sh
@@ -123,7 +173,7 @@ jobs:
           fails = []
 
           # dashboard：渲染键必须全部内联；域名键允许占位域名→模板替换后相等；
-          # 内联只允许多出 AGENT_NETWORK_ENABLED
+          # 内联只允许多出白名单内的扩展键
           DOM_TPL_D = {'NETBIRD_MGMT_API_ENDPOINT', 'NETBIRD_MGMT_GRPC_API_ENDPOINT',
                        'AUTH_AUTHORITY'}
           rendered = parse_env('dashboard.env')
@@ -136,8 +186,8 @@ jobs:
                   fails.append(f'dashboard: {k} drift: expected {exp!r} inline={inline[k]!r}')
           # 刻意新增的 override 专属键（上游 render_dashboard_env 不生成，由本部署架构需要）：
           #   NETBIRD_AGENT_NETWORK_ENABLED —— 开启 Agent Network 面板（非 ONLY 模式）
-          #   NETBIRD_CSP                   —— 放行 relay 独立子域:9443 的 WebSocket（浏览器 RDP/SSH）
-          #   NETBIRD_WASM_PATH             —— 钉浏览器客户端 wasm 版本，对齐 server（修 CredSSP 卡死）
+          #   NETBIRD_CSP                   —— 放行 relay 独立子域:9443 的 WebSocket（浏览器 RDP/SSH/VNC）
+          #   NETBIRD_WASM_PATH             —— 浏览器客户端 wasm 地址（override 写 latest，bot 按 server 版本自动钉死）
           EXTRA_ALLOWED_DASHBOARD = {
               'NETBIRD_AGENT_NETWORK_ENABLED',
               'NETBIRD_CSP',
@@ -178,47 +228,183 @@ jobs:
           print('env parity OK')
           PYEOF
 
-      - name: Merge, pin image digests and validate
+      - name: Merge, pin image digests, sync WASM and validate
         run: |
           set -euo pipefail
           # --no-interpolate 保留 ${...} 模板（NETBIRD_DOMAIN / JCR_REGISTRY /
-          # NETBIRD_CERT_DIR / NB_PROXY_TOKEN / NB_RELAY_AUTH_SECRET），由部署平台项目 env 注入
+          # NETBIRD_CERT_DIR / NB_PROXY_TOKEN / NB_RELAY_AUTH_SECRET / NB_PG_PASSWORD），
+          # 由部署平台项目 env 注入
           docker compose -f docker-compose.upstream.yaml -f docker-compose.upstream-proxy.yaml \
             -f docker-compose.portainer.yaml config --no-interpolate --quiet
           docker compose -f docker-compose.upstream.yaml -f docker-compose.upstream-proxy.yaml \
             -f docker-compose.portainer.yaml config --no-interpolate > docker-compose.merged.tmp.yaml
 
-          # 钉 4 个镜像 digest（netbirdio 套件 latest 浮动 tag；runner 访问不了私服 mirror，
-          # 从 docker.io 解析后写回 ${JCR_REGISTRY} 镜像行。
-          # 合并产物里是字面 ${JCR_REGISTRY}/docker/<repo>，用 python 做纯字面替换，
-          # 避免 shell/sed 对 ${} 双重转义的老坑）
+          # 钉 4 个镜像 digest + 同步 dashboard NETBIRD_WASM_PATH：
+          #   - pin_mode=keep  ：保留旧 docker-compose.yaml 既有 4 个 digest；
+          #                      WASM 尊重 override 手写具体版本，override 写 latest 时沿用旧产物版本
+          #   - pin_mode=latest：解析目标 tag（或 latest）digest；WASM 若在 override 写 latest，
+          #                      则按刚钉好的 netbird-server@<digest> OCI 注解 org.opencontainers.image.version
+          #                      推导 vX.Y.Z（避免 TOCTOU 竞态），并 HTTP HEAD 验证 CDN 可达后写死进产物
           python3 - <<'PYEOF'
-          import subprocess, sys
-          t = open('docker-compose.merged.tmp.yaml').read()
-          for repo in ['netbirdio/netbird-server', 'netbirdio/dashboard',
-                       'netbirdio/reverse-proxy', 'netbirdio/relay']:
-              r = subprocess.run(
-                  ['docker', 'buildx', 'imagetools', 'inspect', f'{repo}:latest',
-                   '--format', '{{.Manifest.Digest}}'],
-                  capture_output=True, text=True)
-              digest = r.stdout.strip()
-              if not digest.startswith('sha256:'):
-                  print(f'::error::empty digest for {repo}: {r.stdout!r} {r.stderr!r}')
+          import json, os, re, subprocess, sys, time, urllib.error, urllib.request, yaml
+
+          PIN_MODE = os.environ.get('PIN_MODE', 'keep')
+          TARGET_SERVER = os.environ.get('TARGET_SERVER_VERSION', '').strip()
+          TARGET_DASHBOARD = os.environ.get('TARGET_DASHBOARD_VERSION', '').strip()
+          assert PIN_MODE in ('keep', 'latest'), PIN_MODE
+
+          WASM_LATEST_URL = 'https://pkgs.netbird.io/wasm/client/latest'
+          WASM_PINNED_RE = re.compile(r'^https://pkgs\.netbird\.io/wasm/client/v\d+\.\d+\.\d+(-[A-Za-z0-9.]+)?$')
+          VERSION_RE = re.compile(r'^v?\d+\.\d+\.\d+(-[A-Za-z0-9.]+)?$')
+
+          REPOS = [
+              ('netbird-server', 'netbirdio/netbird-server'),
+              ('dashboard',      'netbirdio/dashboard'),
+              ('proxy',          'netbirdio/reverse-proxy'),
+              ('relay',          'netbirdio/relay'),
+          ]
+
+          def run_with_retry(cmd, attempts=4):
+              last = None
+              for i in range(attempts):
+                  r = subprocess.run(cmd, capture_output=True, text=True)
+                  if r.returncode == 0 and r.stdout.strip():
+                      return r.stdout.strip()
+                  last = f'rc={r.returncode} stdout={r.stdout!r} stderr={r.stderr!r}'
+                  if i < attempts - 1:
+                      time.sleep(2 ** i)
+              print(f'::error::command failed after {attempts} attempts: {cmd}: {last}')
+              sys.exit(1)
+
+          def verify_wasm_url(url, attempts=4):
+              # 有限重试：覆盖网络抖动、429/5xx（尊重 Retry-After）及 CDN 发布传播期短时 404
+              last_err = None
+              for i in range(attempts):
+                  req = urllib.request.Request(url, method='HEAD', headers={'User-Agent': 'compose-sync/1.0'})
+                  try:
+                      with urllib.request.urlopen(req, timeout=15) as resp:
+                          ct = (resp.headers.get('Content-Type') or '').lower()
+                          if resp.status == 200 and 'application/wasm' in ct:
+                              print(f'WASM HEAD OK: {url} (status={resp.status}, content-type={ct}, len={resp.headers.get("Content-Length")})')
+                              return
+                          last_err = f'unexpected status={resp.status} content-type={ct!r}'
+                  except urllib.error.HTTPError as e:
+                      last_err = f'HTTP {e.code} {e.reason}'
+                      if e.code in (429, 500, 502, 503, 504, 404) and i < attempts - 1:
+                          ra = e.headers.get('Retry-After') if e.headers else None
+                          delay = min(int(ra), 30) if (ra and ra.isdigit()) else (2 ** (i + 1))
+                          time.sleep(delay)
+                          continue
+                      break
+                  except Exception as e:
+                      last_err = str(e)
+                      if i < attempts - 1:
+                          time.sleep(2 ** (i + 1))
+                          continue
+                      break
+                  if i < attempts - 1:
+                      time.sleep(2 ** (i + 1))
+              print(f'::error::WASM URL verification failed for {url}: {last_err}')
+              sys.exit(1)
+
+          def resolve_server_version(server_digest):
+              raw = run_with_retry(['docker', 'buildx', 'imagetools', 'inspect',
+                                    f'netbirdio/netbird-server@{server_digest}', '--raw'])
+              manifest = json.loads(raw)
+              ver = (manifest.get('annotations') or {}).get('org.opencontainers.image.version', '').strip()
+              if not ver or not VERSION_RE.fullmatch(ver):
+                  print(f'::error::netbird-server@{server_digest} missing valid org.opencontainers.image.version annotation (got {ver!r})')
                   sys.exit(1)
+              return ver if ver.startswith('v') else f'v{ver}'
+
+          prev_doc = yaml.safe_load(open('docker-compose.yaml')) if os.path.exists('docker-compose.yaml') else None
+          prev_text = open('docker-compose.yaml').read() if os.path.exists('docker-compose.yaml') else ''
+
+          class CL(yaml.SafeLoader): pass
+          CL.add_multi_constructor('!', lambda l, s, n: None)
+          override_doc = yaml.load(open('docker-compose.portainer.yaml'), Loader=CL)
+
+          t = open('docker-compose.merged.tmp.yaml').read()
+          pinned_digests = {}
+
+          for svc_name, repo in REPOS:
               lit = '${JCR_REGISTRY:-docker.io}${JCR_REGISTRY:+/docker}/' + repo
-              # 干掉该行已有 tag/digest 后缀，统一写成 image@digest
-              import re
-              pattern = re.escape(lit) + r'(:[A-Za-z0-9_.-]+)?(@sha256:[0-9a-f]{64})?(?=\s*$)'
-              t, n = re.subn(pattern, f'{lit}@{digest}', t, flags=re.M)
+              pat = re.compile(re.escape(lit) + r'(:[A-Za-z0-9_.-]+)?(@sha256:[0-9a-f]{64})?(?=\s*$)', re.M)
+              if not pat.search(t):
+                  print(f'::error::image line not found in merged config for {lit}')
+                  sys.exit(1)
+              if PIN_MODE == 'keep':
+                  prev_m = pat.search(prev_text)
+                  if not prev_m or '@sha256:' not in prev_m.group(0):
+                      print(f'::error::pin_mode=keep 但旧 docker-compose.yaml 中缺少 {repo} 的 @sha256 digest')
+                      sys.exit(1)
+                  digest = re.search(r'sha256:[0-9a-f]{64}', prev_m.group(0)).group(0)
+              else:
+                  if svc_name == 'dashboard':
+                      tag = TARGET_DASHBOARD or 'latest'
+                  else:
+                      tag = TARGET_SERVER or 'latest'
+                  digest = run_with_retry(['docker', 'buildx', 'imagetools', 'inspect',
+                                           f'{repo}:{tag}', '--format', '{{.Manifest.Digest}}'])
+                  if not re.fullmatch(r'sha256:[0-9a-f]{64}', digest):
+                      print(f'::error::invalid digest for {repo}:{tag}: {digest!r}')
+                      sys.exit(1)
+              t, n = pat.subn(f'{lit}@{digest}', t)
               if n != 1:
                   print(f'::error::pin failed for {lit}: matched {n} (expect 1)')
                   sys.exit(1)
-              open('docker-compose.merged.tmp.yaml', 'w').write(t)
+              pinned_digests[svc_name] = digest
+
           pins = t.count('@sha256:')
           if pins != 4:
               print(f'::error::expected 4 pinned images, got {pins}')
               sys.exit(1)
-          print(f'pinned {pins} images OK')
+
+          # 处理 dashboard NETBIRD_WASM_PATH（优先级：override 手写固定版本 > keep 沿用旧产物 / latest 推导 server 版本）
+          override_wasm = ((override_doc.get('services') or {}).get('dashboard', {}).get('environment') or {}).get('NETBIRD_WASM_PATH')
+          if not isinstance(override_wasm, str) or not override_wasm.strip():
+              print('::error::docker-compose.portainer.yaml 缺少 dashboard.environment.NETBIRD_WASM_PATH')
+              sys.exit(1)
+          override_wasm = override_wasm.strip()
+
+          if WASM_PINNED_RE.fullmatch(override_wasm):
+              target_wasm = override_wasm
+              wasm_source = 'override-pinned'
+          elif override_wasm == WASM_LATEST_URL:
+              if PIN_MODE == 'keep':
+                  prev_wasm = ((prev_doc or {}).get('services', {}).get('dashboard', {}).get('environment') or {}).get('NETBIRD_WASM_PATH', '')
+                  if not isinstance(prev_wasm, str) or not WASM_PINNED_RE.fullmatch(prev_wasm.strip()):
+                      print(f'::error::pin_mode=keep 且 override 使用 latest，但旧 docker-compose.yaml 中无合法已钉 NETBIRD_WASM_PATH（got {prev_wasm!r}）')
+                      sys.exit(1)
+                  target_wasm = prev_wasm.strip()
+                  wasm_source = 'keep-previous'
+              else:
+                  server_ver = resolve_server_version(pinned_digests['netbird-server'])
+                  if TARGET_SERVER and server_ver != f'v{TARGET_SERVER}':
+                      print(f'::error::netbird-server OCI version {server_ver} != target_server_version v{TARGET_SERVER}')
+                      sys.exit(1)
+                  target_wasm = f'https://pkgs.netbird.io/wasm/client/{server_ver}'
+                  wasm_source = f'server-oci:{server_ver}'
+          else:
+              print(f'::error::unexpected NETBIRD_WASM_PATH in override: {override_wasm!r}')
+              sys.exit(1)
+
+          verify_wasm_url(target_wasm)
+
+          wasm_pat = re.compile(r'^(\s+NETBIRD_WASM_PATH:\s+)(.+?)\s*$', re.M)
+          t, nw = wasm_pat.subn(rf'\g<1>{target_wasm}', t)
+          if nw != 1:
+              print(f'::error::NETBIRD_WASM_PATH rewrite failed: matched {nw} (expect 1)')
+              sys.exit(1)
+
+          open('docker-compose.merged.tmp.yaml', 'w').write(t)
+          json.dump({
+              'pin_mode': PIN_MODE,
+              'digests': pinned_digests,
+              'wasm_url': target_wasm,
+              'wasm_source': wasm_source,
+          }, open('/tmp/nb-expected-state.json', 'w'))
+          print(f'pin_mode={PIN_MODE}: pinned 4 images + WASM={target_wasm} ({wasm_source}) OK')
           PYEOF
 
           # 合并产物本身不得携带真实/占位域名（全部应被 override 覆盖为 env 模板）
@@ -254,9 +440,11 @@ jobs:
             'NB_AUTH_SECRET: ${NB_RELAY_AUTH_SECRET}' \
             'rels://relay.${NETBIRD_DOMAIN}:9443' \
             "NB_TLS_CERT_FILE" \
+            "NB_ENABLE_STUN" \
+            "condition: service_healthy" \
             "NETBIRD_AGENT_NETWORK_ENABLED" \
+            "NETBIRD_WASM_PATH" \
             "NB_PROXY_PRIVATE" \
-            "3479" \
             "9443" \
             "51821"; do
             grep -qF "$needle" docker-compose.merged.tmp.yaml || {
@@ -265,7 +453,7 @@ jobs:
             }
           done
           # 反向断言：密钥 bind 挂载、内建 traefik、certresolver、SNI 通配、
-          # PROXY protocol、env_file、ONLY 模式都不得出现在合并产物里
+          # PROXY protocol、env_file、ONLY 模式、浮动 WASM latest 都不得出现在合并产物里
           for bad in \
             "./config.yaml" \
             "netbird-traefik" \
@@ -273,33 +461,57 @@ jobs:
             'HostSNI(`*`)' \
             "pp-v2" \
             "env_file" \
-            "NETBIRD_AGENT_NETWORK_ONLY"; do
+            "NETBIRD_AGENT_NETWORK_ONLY" \
+            "/wasm/client/latest"; do
             grep -qF "$bad" docker-compose.merged.tmp.yaml && {
               echo "::error::merged config unexpectedly contains '$bad'"
               exit 1
             }
           done
           mv docker-compose.merged.tmp.yaml docker-compose.yaml
-          # 结构 smoke test：YAML 可解析 + 镜像都已 pin + 5 个 env 模板都保留。
+          # 结构 smoke test：YAML 可解析 + 4 镜像精确匹配期望 digest + 6 个 env 模板完整
+          # + WASM 精确匹配 + netbird-server 健康依赖 netbird-pg + relay 已禁用 3479 STUN。
           #（不能跑 `docker compose config`——它会对 bind 源路径做存在性检查，
           #  而 $NETBIRD_CERT_DIR 是部署时的真实路径，runner 上无对应物）
           python3 - <<'PYEOF'
-          import yaml, sys
+          import json, re, yaml
+          expected = json.load(open('/tmp/nb-expected-state.json'))
           d = yaml.safe_load(open('docker-compose.yaml'))
-          assert set(d.get('services', {})) == {'dashboard','netbird-server','relay','proxy','netbird-pg'}, \
-              f"services mismatch: {list(d.get('services', {}))}"
+          svcs = d.get('services', {})
+          assert set(svcs) == {'dashboard','netbird-server','relay','proxy','netbird-pg'}, \
+              f"services mismatch: {list(svcs)}"
           t = open('docker-compose.yaml').read()
           missing = [v for v in ('${NETBIRD_DOMAIN}','${JCR_REGISTRY','${NETBIRD_CERT_DIR}',
                                  '${NB_PROXY_TOKEN}','${NB_RELAY_AUTH_SECRET}',
                                  '${NB_PG_PASSWORD}') if v not in t]
           assert not missing, f"missing env templates: {missing}"
-          # postgres 是稳定第三方镜像，按仓库约定浮动 tag 不钉；netbirdio 4 个主镜像钉 digest
+          # postgres 是稳定第三方镜像，按仓库约定浮动 tag 不钉；netbirdio 4 个主镜像逐一精确核对 digest
           assert t.count('@sha256:') == 4, "expected 4 pinned images"
-          import re as _re
+          for svc_name, dig in expected['digests'].items():
+              img = svcs[svc_name]['image']
+              assert img.endswith(f'@{dig}'), f"{svc_name} image digest mismatch: {img} != @{dig}"
+          # WASM 精确断言
+          actual_wasm = (svcs['dashboard'].get('environment') or {}).get('NETBIRD_WASM_PATH')
+          assert actual_wasm == expected['wasm_url'], f"WASM mismatch: {actual_wasm!r} != {expected['wasm_url']!r}"
+          assert re.fullmatch(r'https://pkgs\.netbird\.io/wasm/client/v\d+\.\d+\.\d+(-[A-Za-z0-9.]+)?', actual_wasm), \
+              f"WASM not pinned version: {actual_wasm!r}"
+          assert '/wasm/client/latest' not in t, "floating /wasm/client/latest leaked into merged compose"
+          # P1：netbird-server 必须等待 netbird-pg healthy
+          pg_dep = (svcs['netbird-server'].get('depends_on') or {}).get('netbird-pg') or {}
+          assert pg_dep.get('condition') == 'service_healthy', f"netbird-server missing netbird-pg service_healthy dep: {pg_dep}"
+          # P2：relay 内嵌 STUN 3479 必须彻底关闭（STUN 由边界 os-turnserver 3478 + 公共 STUN 承担）
+          relay_env = svcs['relay'].get('environment') or {}
+          assert str(relay_env.get('NB_ENABLE_STUN', '')).lower() == 'false', f"relay NB_ENABLE_STUN should be false, got {relay_env.get('NB_ENABLE_STUN')!r}"
+          assert 'NB_STUN_PORTS' not in relay_env, "relay NB_STUN_PORTS should be absent"
+          for p in svcs['relay'].get('ports') or []:
+              if isinstance(p, dict):
+                  assert str(p.get('published')) != '3479' and p.get('target') != 3479, f"unexpected 3479 port in relay: {p}"
+              else:
+                  assert '3479' not in str(p), f"unexpected 3479 port in relay: {p}"
           assert 'netbird.your-domain.example' not in t and \
-              not _re.search(r's[a-z]v[a-z]rc[a-z]re|h[a-z]nh[a-z]o[a-z]i', t, _re.I), \
+              not re.search(r's[a-z]v[a-z]rc[a-z]re|h[a-z]nh[a-z]o[a-z]i', t, re.I), \
               "literal sensitive string in merged output (pattern obfuscated: no readable secret in repo)"
-          print('merged structure OK: yaml parses, 5 env templates intact, 4 images pinned')
+          print(f"merged structure OK: yaml parses, 6 env templates intact, 4 images pinned, WASM={actual_wasm}, pg healthy dep + relay STUN off verified")
           PYEOF
 
       - name: Secret/sensitive leakage gate
@@ -321,6 +533,13 @@ jobs:
           if git diff --cached --quiet; then
             echo "Upstream unchanged, nothing to do."
           else
-            git commit -m "sync: upstream compose + image digests ($(date -u +%F))"
+            EXTRA="pin_mode=${PIN_MODE}"
+            if [[ -n "${TARGET_SERVER_VERSION}" ]]; then
+              EXTRA="${EXTRA}, server=${TARGET_SERVER_VERSION}"
+            fi
+            if [[ -n "${TARGET_DASHBOARD_VERSION}" ]]; then
+              EXTRA="${EXTRA}, dashboard=${TARGET_DASHBOARD_VERSION}"
+            fi
+            git commit -m "sync: upstream compose + image digests ($(date -u +%F), ${EXTRA})"
             git push origin netbird
           fi
