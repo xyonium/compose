@@ -29,12 +29,10 @@ services:
         condition: service_started
         required: true
     environment:
-      - AUTUMN_SECRET_KEY=${AUTUMN_SECRET_KEY}
       - BROWSER_POOL_SIZE=${BROWSER_POOL_SIZE:-5}
       - BULL_AUTH_KEY=${BULL_AUTH_KEY}
       - CRAWL_CONCURRENT_REQUESTS=${CRAWL_CONCURRENT_REQUESTS:-10}
       - ENV=local
-      - EXTRACT_WORKER_PORT=${EXTRACT_WORKER_PORT:-3004}
       - FDB_CLUSTER_FILE=${NUQ_BACKEND:+/var/fdb/fdb.cluster}
       - HARNESS_STARTUP_TIMEOUT_MS=${HARNESS_STARTUP_TIMEOUT_MS:-60000}
       - HOST=0.0.0.0
@@ -60,15 +58,10 @@ services:
       - REDIS_RATE_LIMIT_URL=${REDIS_RATE_LIMIT_URL:-${REDIS_URL:-redis://redis:6379}}
       - REDIS_URL=${REDIS_URL:-redis://redis:6379}
       - SEARXNG_CATEGORIES=${SEARXNG_CATEGORIES}
-      - SEARXNG_ENDPOINT=${SEARXNG_ENDPOINT}
+      - SEARXNG_ENDPOINT=http://searxng:8080
       - SEARXNG_ENGINES=${SEARXNG_ENGINES}
       - SELF_HOSTED_WEBHOOK_URL=${SELF_HOSTED_WEBHOOK_URL}
-      - SLACK_WEBHOOK_URL=${SLACK_WEBHOOK_URL}
-      - SUPABASE_ANON_TOKEN=${SUPABASE_ANON_TOKEN}
-      - SUPABASE_SERVICE_TOKEN=${SUPABASE_SERVICE_TOKEN}
-      - SUPABASE_URL=${SUPABASE_URL}
       - TEST_API_KEY=${TEST_API_KEY}
-      - USE_DB_AUTHENTICATION=${USE_DB_AUTHENTICATION:-false}
       - WORKER_PORT=${WORKER_PORT:-3005}
       - NUQ_WORKER_COUNT=${NUQ_WORKER_COUNT:-5}
       - NUQ_WORKER_START_PORT=${NUQ_WORKER_START_PORT:-3006}
@@ -1022,6 +1015,52 @@ services:
       backend: null
       reverse-proxy: null
     restart: unless-stopped
+  searxng:
+    cap_add:
+      - CHOWN
+      - SETGID
+      - SETUID
+      - DAC_OVERRIDE
+    cap_drop:
+      - ALL
+    container_name: firecrawl-searxng
+    environment:
+      SEARXNG_BASE_URL: http://searxng:8080/
+      SEARXNG_HOSTNAME: searxng:8080/
+      UWSGI_THREADS: "4"
+    healthcheck:
+      interval: 30s
+      retries: 3
+      start_period: 20s
+      test:
+        - CMD-SHELL
+        - wget -qO- -T 5 http://127.0.0.1:8080/healthz >/dev/null 2>&1 || exit 1
+      timeout: 10s
+    image: ${JCR_REGISTRY:-docker.io}${JCR_REGISTRY:+/docker}/searxng/searxng:latest
+    logging:
+      driver: json-file
+      options:
+        max-file: "1"
+        max-size: 1m
+    networks:
+      backend: null
+      owui: null
+    ports:
+      - mode: ingress
+        protocol: tcp
+        published: "3080"
+        target: 8080
+    restart: unless-stopped
+    volumes:
+      - bind:
+          create_host_path: true
+        source: /mnt/docker/searxng
+        target: /etc/searxng
+        type: bind
+      - source: searxng_cache
+        target: /var/cache/searxng
+        type: volume
+        volume: {}
 volumes:
   fdb-cluster-file:
     name: firecrawl_fdb-cluster-file
@@ -1031,8 +1070,9 @@ volumes:
     name: firecrawl_postgres
   redis:
     name: firecrawl_redis
+  searxng_cache:
+    name: firecrawl_searxng_cache
 x-common-env:
-  AUTUMN_SECRET_KEY: ${AUTUMN_SECRET_KEY}
   BROWSER_POOL_SIZE: ${BROWSER_POOL_SIZE:-5}
   BULL_AUTH_KEY: ${BULL_AUTH_KEY}
   CRAWL_CONCURRENT_REQUESTS: ${CRAWL_CONCURRENT_REQUESTS:-10}
@@ -1060,12 +1100,7 @@ x-common-env:
   SEARXNG_ENDPOINT: ${SEARXNG_ENDPOINT}
   SEARXNG_ENGINES: ${SEARXNG_ENGINES}
   SELF_HOSTED_WEBHOOK_URL: ${SELF_HOSTED_WEBHOOK_URL}
-  SLACK_WEBHOOK_URL: ${SLACK_WEBHOOK_URL}
-  SUPABASE_ANON_TOKEN: ${SUPABASE_ANON_TOKEN}
-  SUPABASE_SERVICE_TOKEN: ${SUPABASE_SERVICE_TOKEN}
-  SUPABASE_URL: ${SUPABASE_URL}
   TEST_API_KEY: ${TEST_API_KEY}
-  USE_DB_AUTHENTICATION: ${USE_DB_AUTHENTICATION:-false}
 x-common-service:
   build: apps/api
   extra_hosts:
