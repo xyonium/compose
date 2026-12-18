@@ -148,10 +148,12 @@ jobs:
           #  否则 set -u 下被 shell 展开成 unbound variable；grep -qF 纯字面）
           for needle in \
             "container_name: firecrawl" \
+            "container_name: firecrawl-searxng" \
             "container_name: firecrawl-mcp" \
             "container_name: firecrawl-research-proxy" \
             "container_name: firecrawl-pdf-ocr" \
             "container_name: firecrawl-papers-service" \
+            "SEARXNG_ENDPOINT=http://searxng:8080" \
             "RESEARCH_PROXY_URL" \
             '${JCR_REGISTRY:-ghcr.io}${JCR_REGISTRY:+/ghcr}/firecrawl/firecrawl' \
             '${JCR_REGISTRY:-ghcr.io}${JCR_REGISTRY:+/ghcr}/xyonium/firecrawl-papers-service' \
@@ -174,7 +176,7 @@ jobs:
           done
           mv docker-compose.merged.tmp.yaml docker-compose.yaml
 
-          # 结构 smoke test：YAML 可解析 + 11 服务 + 7 钉版 + env 模板保留。
+          # 结构 smoke test：YAML 可解析 + 12 服务 + 7 钉版 + env 模板保留。
           #（不跑 `docker compose config` 做最终校验——对齐 netbird/authentik 范式：
           #  python 三件套足够，且对 runner 环境零假设）
           python3 - <<'PYEOF'
@@ -182,7 +184,7 @@ jobs:
           d = yaml.safe_load(open('docker-compose.yaml'))
           expect = {'api', 'firecrawl-mcp', 'foundationdb', 'foundationdb-init',
                     'nuq-postgres', 'pdf-ocr', 'playwright-service', 'rabbitmq',
-                    'redis', 'research-proxy', 'papers-service'}
+                    'redis', 'research-proxy', 'papers-service', 'searxng'}
           got = set(d.get('services', {}))
           assert got == expect, f"services mismatch: {sorted(got ^ expect)}"
           t = open('docker-compose.yaml').read()
@@ -193,7 +195,7 @@ jobs:
           assert t.count('@sha256:') == 7, f"expected 7 pinned images, got {t.count('@sha256:')}"
           hc = d['services']['rabbitmq']['healthcheck']
           assert str(hc.get('retries')) == '12', f"rabbitmq healthcheck drift: {hc}"
-          print('merged structure OK: yaml parses, 11 services, env templates intact, 7 images pinned')
+          print('merged structure OK: yaml parses, 12 services, env templates intact, 7 images pinned')
           PYEOF
 
       - name: Secret/sensitive leakage gate
