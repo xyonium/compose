@@ -42,6 +42,17 @@
   mcpo/api-key-rotator，通常不用动）
 - 细节见 `papers-service/README.md`
 
+### searxng 速览
+
+- 2026-12 从 Arcane `open-webui-nogpu` 项目迁入本栈（服务名 `searxng`，容器名
+  `firecrawl-searxng`）；配置继续挂宿主机 `/mnt/docker/searxng`（含引擎/出口代理/
+  `contact_url` 等，不进 git），缓存使用本栈 named volume `searxng_cache`
+- 同时接入 `backend`（api 用 `SEARXNG_ENDPOINT=http://searxng:8080` 直连，不再依赖
+  宿主机 `3080` 公网/回环地址）和 `owui`（mcpo 的 reach `/searxng` 工具仍用
+  `http://searxng:8080` 访问）；宿主机仍发布 `3080:8080` 供外部 UI 兼容使用
+- SearXNG 的引擎启停、海外 `1091`/国内 `1081` 出口分流和 `contact_url` 都在宿主机
+  配置文件里维护，本仓库只负责服务定义与网络
+
 ### pdf-ocr 速览
 
 - firecrawl 的扫描件 OCR 只会说 RunPod MU 契约且 URL 硬编码 `api.runpod.ai/v2/`；

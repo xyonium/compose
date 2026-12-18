@@ -53,6 +53,9 @@ services:
     networks:
       - reverse-proxy
     environment:
+      # 搜索上游 SearXNG 已从 OWUI stack 迁入本栈（服务名 searxng，见文件末尾）。
+      # 固定用容器网络直连，不再依赖宿主机发布的 3080 端口/公网域名。
+      SEARXNG_ENDPOINT: "http://searxng:8080"
       # research/developer 端点 + research 工具的上游（本栈 research-proxy 服务）。
       # 设上后 api 才会挂载 /v2/search/research/* 与 /v2/search/developer 路由。
       RESEARCH_PROXY_URL: "http://research-proxy:3100"
@@ -139,6 +142,48 @@ services:
       retries: 5
       start_period: 120s
       start_interval: 5s
+  # SearXNG 搜索上游（原在 Arcane open-webui-nogpu 项目，2026-12 迁入本栈）。
+  # 配置沿用宿主机 /mnt/docker/searxng（含引擎/出口代理/contact_url，不进 git）；
+  # 缓存改成本栈 named volume。服务名 searxng 同时挂在 backend（api 直连）与
+  # owui（mcpo 的 reach/searxng 工具仍用 http://searxng:8080 访问）。
+  # 容器名加 firecrawl- 前缀避免与旧 OWUI 容器迁移窗口期撞名；宿主机仍发布 3080
+  # 端口供外部 UI/兼容调用使用。
+  searxng:
+    image: ${JCR_REGISTRY:-docker.io}${JCR_REGISTRY:+/docker}/searxng/searxng:latest
+    container_name: firecrawl-searxng
+    restart: unless-stopped
+    ports:
+      - "3080:8080"
+    volumes:
+      - /mnt/docker/searxng:/etc/searxng:rw
+      - searxng_cache:/var/cache/searxng
+    environment:
+      SEARXNG_BASE_URL: http://searxng:8080/
+      SEARXNG_HOSTNAME: searxng:8080/
+      UWSGI_THREADS: "4"
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - SETGID
+      - SETUID
+      - DAC_OVERRIDE
+    networks:
+      - backend
+      - owui
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - wget -qO- -T 5 http://127.0.0.1:8080/healthz >/dev/null 2>&1 || exit 1
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 20s
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "1m"
+        max-file: "1"
   redis:
     image: ${JCR_REGISTRY:-docker.io}${JCR_REGISTRY:+/docker}/redis:alpine
     restart: unless-stopped
@@ -973,3 +1018,4 @@ networks:
 volumes:
   redis:
   postgres:
+  searxng_cache:
