@@ -274,7 +274,7 @@ services:
   # tool.py 升级由 paper-search 的 notify-compose 经 repository_dispatch 触发重建
   # （没有 COMPOSE_DISPATCH_TOKEN 时手动 workflow_dispatch）。
   papers-service:
-    image: ${JCR_REGISTRY:-ghcr.io}${JCR_REGISTRY:+/ghcr}/xyonium/firecrawl-papers-service@sha256:0e37673d2eeb4f6c15b8acd4fc7b4563396800631eb7518ccb17d3c2e3a10680
+    image: ${JCR_REGISTRY:-ghcr.io}${JCR_REGISTRY:+/ghcr}/xyonium/firecrawl-papers-service@sha256:3cb8e3711045d2f51a4422653b7d479e470ce385c0aed7124daf1154d4742442
     container_name: firecrawl-papers-service
     restart: unless-stopped
     environment:
