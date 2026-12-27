@@ -21,10 +21,10 @@ services:
       NETBIRD_CSP: wss://relay.${NETBIRD_DOMAIN}:9443
       NETBIRD_MGMT_API_ENDPOINT: https://${NETBIRD_DOMAIN}
       NETBIRD_MGMT_GRPC_API_ENDPOINT: https://${NETBIRD_DOMAIN}
-      NETBIRD_WASM_PATH: https://pkgs.netbird.io/wasm/client/v0.84.0
+      NETBIRD_WASM_PATH: https://pkgs.netbird.io/wasm/client/v0.86.0
       NGINX_SSL_PORT: "443"
       USE_AUTH0: "false"
-    image: ${JCR_REGISTRY:-docker.io}${JCR_REGISTRY:+/docker}/netbirdio/dashboard@sha256:0b06599c1ce9b91448faf3fae682fe66603c67034b2bd093dc66165283d031cd
+    image: ${JCR_REGISTRY:-docker.io}${JCR_REGISTRY:+/docker}/netbirdio/dashboard@sha256:45b05550f40e9c77843fd5c9d17f33a64274f0e89072296a078b9ebb6655b26c
     labels:
       - traefik.enable=true
       - traefik.http.routers.netbird-dashboard.rule=Host(`${NETBIRD_DOMAIN}`)
@@ -77,7 +77,7 @@ services:
       netbird-pg:
         condition: service_healthy
         required: true
-    image: ${JCR_REGISTRY:-docker.io}${JCR_REGISTRY:+/docker}/netbirdio/netbird-server@sha256:e439e43e8db328656baeafe124939cfdac3a71cc38fcad9b44deefe0e84a5ede
+    image: ${JCR_REGISTRY:-docker.io}${JCR_REGISTRY:+/docker}/netbirdio/netbird-server@sha256:b79f759fa7043cd7e8397468299e68413a04b6f784096a290d35cc08e63bdb14
     labels:
       - traefik.enable=true
       - traefik.http.routers.netbird-grpc.rule=Host(`${NETBIRD_DOMAIN}`) && (PathPrefix(`/signalexchange.SignalExchange/`) || PathPrefix(`/management.ManagementService/`) || PathPrefix(`/management.ProxyService/`))
@@ -129,7 +129,7 @@ services:
       NB_PROXY_PROXY_PROTOCOL: "false"
       NB_PROXY_TOKEN: ${NB_PROXY_TOKEN}
       NB_PROXY_WG_PORT: "51821"
-    image: ${JCR_REGISTRY:-docker.io}${JCR_REGISTRY:+/docker}/netbirdio/reverse-proxy@sha256:95e300535962fc103247539824ca216f7c2deb27f5d7c95cc4931d7d2a85556b
+    image: ${JCR_REGISTRY:-docker.io}${JCR_REGISTRY:+/docker}/netbirdio/reverse-proxy@sha256:6c4e82e79883db66459c1c9885bf535536befc95d779d0ebbec1b4e05e45e410
     labels:
       - traefik.enable=false
     logging:
@@ -164,7 +164,7 @@ services:
       NB_LOG_LEVEL: info
       NB_TLS_CERT_FILE: /certs/fullchain.pem
       NB_TLS_KEY_FILE: /certs/key.pem
-    image: ${JCR_REGISTRY:-docker.io}${JCR_REGISTRY:+/docker}/netbirdio/relay@sha256:a6f26047934d0a9cf03e644e91f37c4816366ccd0e755347c8b00b2619e86a3f
+    image: ${JCR_REGISTRY:-docker.io}${JCR_REGISTRY:+/docker}/netbirdio/relay@sha256:cf8a3c4a1ea4a83b98385cfccd4fc1cbbc814cb2580e8efbcc95cadf1067578b
     networks:
       default: null
     ports:
