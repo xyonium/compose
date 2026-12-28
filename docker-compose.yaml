@@ -11,8 +11,19 @@ networks:
     name: reverse-proxy
 services:
   api:
-    command: |
-      sh -c " rm -f /tmp/api-hc-ok /tmp/api-hc-fail && sed -i 's/getModelLimits(\"gpt-4o-mini\")/getModelLimits(\"gemini-2.5-flash-lite\")/g' /app/dist/src/scraper/scrapeURL/transformers/llmExtract.js && echo '✅ Patched: getModelLimits now uses gemini-2.5-flash-lite (1M input, 65K output)' && sed -i 's#https://api\.runpod\.ai/v2/#http://pdf-ocr:3200/runpod/v2/#g' /app/dist/src/scraper/scrapeURL/engines/pdf/runpodMU.js && echo '✅ Patched: RunPod MU base URL -> pdf-ocr adapter (self-hosted MinerU)' && node dist/src/harness.js --start-docker "
+    command:
+      - sh
+      - -c
+      - |
+        set -e
+        rm -f /tmp/api-hc-ok /tmp/api-hc-fail
+        sed -i 's/getModelLimits("gpt-4o-mini")/getModelLimits("gemini-2.5-flash-lite")/g' /app/dist/src/scraper/scrapeURL/transformers/llmExtract.js
+        echo '✅ Patched: getModelLimits now uses gemini-2.5-flash-lite (1M input, 65K output)'
+        # BEGIN FC-COMPAT-PRELOAD
+        node -e 'require("fs").writeFileSync("/tmp/fc-compat.js",require("zlib").gunzipSync(Buffer.from(process.argv[1],"base64")))' -- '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'
+        # END FC-COMPAT-PRELOAD
+        echo '✅ Installed: /tmp/fc-compat.js (research/developer/OCR compat preload)'
+        exec env NODE_OPTIONS="$${NODE_OPTIONS:+$$NODE_OPTIONS }--require /tmp/fc-compat.js" node dist/src/harness.js --start-docker
     container_name: firecrawl
     cpus: 4
     depends_on:
@@ -66,6 +77,7 @@ services:
       - NUQ_WORKER_COUNT=${NUQ_WORKER_COUNT:-5}
       - NUQ_WORKER_START_PORT=${NUQ_WORKER_START_PORT:-3006}
       - PARSE_UPLOAD_REF_SECRET=${PARSE_UPLOAD_REF_SECRET:-}
+      - PDF_OCR_URL=${PDF_OCR_URL:-http://pdf-ocr:3200/runpod/v2}
       - PDF_RUST_EXTRACT_ENABLE=${PDF_RUST_EXTRACT_ENABLE:-true}
       - RESEARCH_PROXY_URL=http://research-proxy:3100
       - RUNPOD_MU_API_KEY=${RUNPOD_MU_API_KEY:-local}
@@ -82,7 +94,7 @@ services:
       test:
         - CMD-SHELL
         - |-
-          curl -fsS -m 8 http://127.0.0.1:3002/v0/health/readiness >/dev/null 2>&1 && { w=0; ws=${NUQ_WORKER_START_PORT:-3006}; wn=${NUQ_WORKER_COUNT:-5}; [ "$$wn" -gt 15 ] && wn=15; wi=0;
+          curl -fsS -m 8 http://127.0.0.1:3002/health/readiness >/dev/null 2>&1 && { w=0; ws=${NUQ_WORKER_START_PORT:-3006}; wn=${NUQ_WORKER_COUNT:-5}; [ "$$wn" -gt 15 ] && wn=15; wi=0;
                while [ "$$wi" -lt "$$wn" ]; do p=$$((ws+wi)); curl -fsS -m 2 http://127.0.0.1:$$p/health >/dev/null 2>&1 && { w=1; break; }; wi=$$((wi+1)); done;
                [ "$$w" = "1" ] && { touch /tmp/api-hc-ok 2>/dev/null || true; rm -f /tmp/api-hc-fail 2>/dev/null || true; exit 0; };
              };
@@ -90,12 +102,12 @@ services:
             m="[SELF-HEAL] $$(date -Iseconds) api/workers unresponsive for $$n checks; killing node dist/src tree";
             echo "$$m" >&2;
             echo "$$m" >> /proc/1/fd/2 2>/dev/null || true;
-            pkill -TERM -f '^node dist/src/harness\.js' 2>/dev/null || true;
+            pkill -TERM -f '^node (/app/)?dist/src/harness\.js' 2>/dev/null || true;
             sleep 2;
-            pkill -KILL -f '^node dist/src/' 2>/dev/null || true;
+            pkill -KILL -f '^node (/app/)?dist/src/' 2>/dev/null || true;
           fi; exit 1
       timeout: 45s
-    image: ${JCR_REGISTRY:-ghcr.io}${JCR_REGISTRY:+/ghcr}/firecrawl/firecrawl@sha256:9197579f5d43770eae05c0f873bf7187ee9244b4dde124923e80c8ed4b07f1aa
+    image: ${JCR_REGISTRY:-ghcr.io}${JCR_REGISTRY:+/ghcr}/firecrawl/firecrawl@sha256:053461b2b10601404a3079ac3cc9270ac10b53a7613c749ae6ba94347c6b57ea
     init: true
     labels:
       - traefik.enable=true
@@ -147,7 +159,9 @@ services:
 
         const backtick = "\x60";
 
-        // Replace a `var NAME = <expr>;` assignment with `var NAME = "";`
+        const dbrace = "$" + "{";
+
+        // Replace a var|const|let NAME = <expr>; assignment with <kw> NAME = "";
         // without guessing where the string ends: scan to the first unquoted
         // semicolon, so prose semicolons and trailing statements survive.
         function blankConst(src, name) {
@@ -176,11 +190,12 @@ services:
 
         const cleanDesc = "LLM-based cleaning pass that removes residual boilerplate (cookie banners, ads, social widgets, breadcrumbs, comments) that onlyMainContent misses. Preserves headings, lists, tables, code blocks, links. Can combine with onlyMainContent. Auto-skipped (preserving original) if content exceeds model token limit. Recommended to enable for complex structured websites when speed is not critical. If the returned content is unexpectedly short or seems to be missing key content, try disabling this option and re-scraping.";
 
-        // 2026-11-19: adapt to firecrawl-mcp 3.37.0. The gov call gained a
-        // trailing .catch; the gov bypass now replaces only the call span
-        // (marker-based) and warns if the shape changes. ALEXANDRIA_SEARCH_
-        // INSTRUCTIONS (new in 3.37.0) is blanked. Missing anchors are
-        // reported as "WARN patch drift", never fatal.
+        // 2026-12-28: adapt to firecrawl-mcp 3.47.0+. Disables cloud-only
+        // tool suites (findTools/dedicatedAlexandria, jobRun/batch, enrich,
+        // jobs, shopping, vault, creator-alerts, monitor, usage, agent,
+        // interact, protein lookup), routes gov_search via plain fetch, blanks
+        // cloud-only instruction constants, and cleans 3.47 profile/tool text.
+        // Missing/residual anchors are reported as "WARN patch drift", never fatal.
         let n = 0;
         const warnings = [];
         for (const f of walk("/tmp/app-root/dist")) {
@@ -188,53 +203,47 @@ services:
           let modified = false;
           let logs = [];
 
-          // 1. Insert !bang guidance into the search description, right after the
-          //    operators sentence. Upstream removed the old "**Sources:**" anchor
-          //    (v3.24-ish), so anchor on "the set is non-exhaustive." instead;
-          //    idempotency guard checks the inserted marker itself.
-          //    Escape via JSON.stringify minus the wrapping quotes: since the
-          //    2026-09-28 image the first anchor occurrence sits inside a
-          //    double-quoted .describe("...") in the bundle, so a raw " would
-          //    terminate the string and break the whole file (crash loop).
-          //    \" is harmless in template-literal / single-quoted contexts too.
+          // 1. Insert !bang guidance into every search query description anchor.
+          //    3.47 dedicatedSearchToolFields overrides searchToolBaseFields.query,
+          //    so replaceAll ensures the active schema receives !bang guidance.
+          //    Escape via JSON.stringify minus wrapping quotes so raw " cannot
+          //    break double-quoted .describe("...") strings.
           if (!c.includes("**SearXNG !bang:**") && c.includes("the set is non-exhaustive.")) {
             const bangEsc = JSON.stringify(bang).slice(1, -1);
-            c = c.replace("the set is non-exhaustive.", "the set is non-exhaustive. " + bangEsc);
+            c = c.replaceAll("the set is non-exhaustive.", "the set is non-exhaustive. " + bangEsc);
             modified = true; logs.push("!bang");
           }
 
-          // 2. Add onlyCleanContent to schema after onlyMainContent
+          // 2. Add onlyCleanContent to schema after onlyMainContent (skip slots
+          //    that already chain .describe so descriptions are not overwritten).
           if (!c.includes("onlyCleanContent")) {
             const nc = c.replace(
-              /(onlyMainContent:\s*)(\w+)\.boolean\(\)\.optional\(\)/g,
+              /(onlyMainContent:\s*)(\w+)\.boolean\(\)\.optional\(\)(?!\.describe)/g,
               (m, p, v) => p + v + ".boolean().optional(),onlyCleanContent: " + v + ".boolean().optional().describe(\"" + cleanDesc + "\")"
             );
             if (nc !== c) { c = nc; modified = true; logs.push("onlyCleanContent"); }
           }
 
-          // 3. (removed 2026-10-21) example-clean: upstream dropped the
-          //    "onlyMainContent": true example literals in 3.23.0; verified a
-          //    silent no-op across npm 3.23.0-3.33.4 and on the pinned deploy
-          //    digest. Tombstone kept to preserve patch numbering.
+          // 3. (removed 2026-10-21) example-clean tombstone kept to preserve numbering.
 
-          // 4. Strip the remaining feedback pointer from the search
-          //    description. The prose trio ("**After the search:**" etc.)
-          //    disappeared upstream in 3.23.0, but the rewrite left one tail
-          //    line pointing at a tool this stack disables via
-          //    FIRECRAWL_NO_SEARCH_FEEDBACK -- a guaranteed-dead pointer.
-          //    Old digest: line absent, no-op by design (A/B verified).
-          if (c.includes("for optional search feedback")) {
-            const nc = c.replace(
-              " Authenticated responses can include an \\`id\\` for optional search feedback.",
-              ""
-            );
-            if (nc !== c) { c = nc; modified = true; logs.push("feedback-pointer-strip"); }
+          // 4. Strip remaining feedback pointers from search/map/scrape/parse
+          //    descriptions and output schemas (feedback tools disabled via env).
+          {
+            const before = c;
+            c = c.replace(" Authenticated responses can include an \\" + backtick + "id\\" + backtick + " for optional search feedback.", "");
+            c = c.replace(" Authenticated responses can include an \\" + backtick + "id\\" + backtick + " for optional map feedback.", "");
+            c = c.replace(" Authenticated responses can include a \\" + backtick + "metadata.scrapeId\\" + backtick + " for optional scrape feedback.", "");
+            c = c.replace(" Authenticated final responses can include a \\" + backtick + "data.metadata.scrapeId\\" + backtick + " for optional parse feedback.", "");
+            c = c.replace(", for optional map feedback.", ".");
+            c = c.replace(", for optional search feedback.", ".");
+            c = c.replace(" for scrape feedback", "");
+            c = c.replace(" for parse feedback", "");
+            c = c.replace(" for optional map feedback", "");
+            if (c !== before) { modified = true; logs.push("feedback-pointer-strip"); }
           }
 
-          // 5. categories enum 保留全部四项：github/research/pdf 是 SearXNG 查询改写
-          //    （自托管可用），developer 由本栈 research-proxy 服务兜底。
-          //    research 工具同理（registerResearchTools 不再禁用）——均由
-          //    RESEARCH_PROXY_URL -> research-proxy 提供。
+          // 5. categories enum kept intact (github/research/pdf are SearXNG rewrites;
+          //    developer is served by research-proxy).
 
           // 6. Disable monitor tools (cloud-only)
           if (c.includes("registerMonitorTools") && !c.includes("monitor-disabled")) {
@@ -243,29 +252,20 @@ services:
             if (c !== before) { modified = true; logs.push("monitor-disable"); }
           }
 
-          // 7. Disable agent + interact tools (cloud-only)
+          // 7. Disable agent + interact + protein lookup tools (cloud-only;
+          //    research-proxy does not implement /v2/search/research/proteins).
           {
             const before = c;
             c = c.replace(
-              /server\.addTool\((\s*\{\s*name:\s*[\x22\x27]firecrawl_(?:agent|agent_status|interact|interact_stop)[\x22\x27])/g,
+              /server\.addTool\((\s*\{\s*name:\s*[\x22\x27]firecrawl_(?:agent|agent_status|interact|interact_stop|research_lookup_protein)[\x22\x27])/g,
               "(() => {})($1"
             );
-            if (c !== before) { modified = true; logs.push("agent-interact-disable"); }
+            if (c !== before) { modified = true; logs.push("agent-interact-protein-disable"); }
           }
 
-          // 8. (removed 2026-10-21) agent-refs: the four scrape/map prose
-          //    lines this strip targeted were removed upstream in 3.23.0;
-          //    silent no-op since (verified on the pinned deploy digest).
-          //    Agent/interact registration stays disabled via #7. Tombstone
-          //    kept to preserve patch numbering.
+          // 8. (removed 2026-10-21) agent-refs tombstone kept to preserve numbering.
 
-          // 9. parse tool: this MCP is a remote deployment — filePath is resolved
-          //    on the MCP container filesystem, so client-local paths always
-          //    ENOENT. Upstream now explains local-vs-hosted generically; what it
-          //    lacks is that THIS deployment is remote plus the concrete endpoint.
-          //    Keep the note short; no backticks or dollar-brace (would break
-          //    the template literal / compose interpolation), no apostrophes
-          //    (would break the single-quoted node -e).
+          // 9. parse tool remote deployment note (no backticks, dollar-brace, or apostrophes).
           if (!c.includes("REMOTE PARSE NOTE") && c.includes("Parse one supported document into markdown")) {
             c = c.replace(
               "Parse one supported document into markdown",
@@ -274,11 +274,7 @@ services:
             modified = true; logs.push("parse-remote-note");
           }
 
-          // 10. Disable credit_usage tool (cloud-only): self-hosted api has no
-          //     Autumn billing backend (AUTUMN_SECRET_KEY missing -> 500). The
-          //     tool registration call site is unique; commenting it out drops
-          //     the tool plus its creditUsageOutputSchema cleanly. Upstream has
-          //     no env switch for this (checked all FIRECRAWL_* env reads).
+          // 10. Disable credit_usage tool (cloud-only: no Autumn billing backend).
           if (c.includes("registerUsageTools(server, getClient);")) {
             c = c.replace(
               "registerUsageTools(server, getClient);",
@@ -287,14 +283,33 @@ services:
             modified = true; logs.push("usage-tools-disable");
           }
 
-          // 11. Fill the empty .describe() slots on research tool params
-          //     (upstream shipped them blank; the tool descriptions carry most
-          //     of the semantics, so keep these to what a caller cannot infer
-          //     from the name — no apostrophes here, see patch 9 note).
-          //     Anchors are the unique zod param blocks; (\w+) capture makes
-          //     the patch alias-agnostic so tsup z-aliasing (z6, z7, z9, z12)
-          //     does not silently drift (root cause of 2026-10-21 dry-run
-          //     pinned latest sync revert; upstream alias had moved z6 to z9).
+          // 10b. Disable job run / batch tools (cloud-only; 2 call sites in 3.47+)
+          //      and turn off jobToolsAvailable so scrape/search omit dead pointers.
+          {
+            const before = c;
+            c = c.replace(
+              /^[ \t]*registerJobRunTools\(server,[^\n]*\);[ \t]*$/gm,
+              "  /* job-run-tools-disabled: no jobs/batch backend in self-host */"
+            );
+            c = c.replace(
+              "const jobToolsAvailable = Boolean(",
+              "const jobToolsAvailable = false && Boolean("
+            );
+            if (c !== before) { modified = true; logs.push("job-run-tools-disable"); }
+          }
+
+          // 10c. Disable enrich / jobs / shopping / vault / creator-alerts block
+          //      (cloud-only); research/developer/gov registrations remain active.
+          {
+            const before = c;
+            c = c.replace(
+              /if \(!isLocalKeylessStartup\(\)\) \{(\s*registerEnrichTools\()/,
+              "if (false /* cloud-only-suite-disabled */) {$1"
+            );
+            if (c !== before) { modified = true; logs.push("cloud-suite-disable"); }
+          }
+
+          // 11. Fill empty .describe() slots on research tool params (alias-agnostic).
           {
             const before = c;
             c = c.replace(
@@ -320,68 +335,62 @@ services:
             if (c !== before) { modified = true; logs.push("research-param-desc"); }
           }
 
-          // 12. Disable find_tools (cloud-only): self-hosted api has no
-          //     Alexandria catalogue, every call fails with "Alexandria
-          //     requires an API key on a team with Alexandria access".
-          //     The registration is a single unconditional statement.
-          if (c.includes("server.addTool(findToolsTool);")) {
+          // 12. Disable find_tools + dedicated Alexandria library search/read (cloud-only).
+          //     firecrawl_save_skill is gated via FIRECRAWL_MCP_LIBRARY_SKILLS=false.
+          {
+            const before = c;
+            c = c.replace(
+              "server.addTool(unlistEarlierAlexandria ? { ...findToolsTool, _meta: void 0, canList: () => false } : findToolsTool);",
+              "/* find-tools-disabled: no Alexandria catalogue in self-host */"
+            );
             c = c.replace(
               "server.addTool(findToolsTool);",
               "/* find-tools-disabled: no Alexandria catalogue in self-host */"
             );
-            modified = true; logs.push("find-tools-disable");
+            c = c.replace(
+              "if (dedicatedAlexandria) {",
+              "if (false /* dedicated-alexandria-disabled */) {"
+            );
+            if (c !== before) { modified = true; logs.push("find-tools-alexandria-disable"); }
           }
 
-          // 13. Strip dead Alexandria guidance from the scrape/search
-          //     descriptions: the paragraphs point at find_tools and the
-          //     alexandria scrape mode, which cannot work self-hosted and
-          //     otherwise lure the model into guaranteed-failure calls.
-          //     Delete whole template paragraphs; anchors verified unique.
-          //     Param-level .describe() mentions are left alone (dead but
-          //     harmless). search-surface variants are /v2/mcp-search only,
-          //     not used here.
+          // 13. Strip dead Alexandria guidance from scrape/search descriptions.
           {
             const before = c;
             c = c.replace(
-              "\n\nOn an authenticated session with Alexandria access, \\`firecrawl_search\\` with \\`sources\\` unset and \\`firecrawl_find_tools\\` can discover providers for the same fields across several pages; a matching provider returns typed records in one call. Keyless sessions have no provider matches.\n\nAlexandria mode, on an authenticated session with Alexandria access: \\`alexandria\\` selects catalogued capability execution and is mutually exclusive with \\`url\\`.\n",
+              "\n\nOn an authenticated session with Alexandria access, \\" + backtick + "firecrawl_search\\" + backtick + " with \\" + backtick + "sources\\" + backtick + " unset and \\" + backtick + "firecrawl_find_tools\\" + backtick + " can discover providers for the same fields across several pages; a matching provider returns typed records in one call. Keyless sessions have no provider matches.\n\nAlexandria mode, on an authenticated session with Alexandria access: \\" + backtick + "alexandria\\" + backtick + " selects catalogued capability execution and is mutually exclusive with \\" + backtick + "url\\" + backtick + ".\n",
               "\n"
             );
             c = c.replace(
-              "\n\n$${ALEXANDRIA_SEARCH_LEAD}\n\nOn an authenticated session, tool matches describe available capabilities; \\`firecrawl_find_tools\\` returns their contracts and \\`firecrawl_scrape\\` with an \\`alexandria\\` body executes a selected capability. Keyless sessions get no Alexandria matches in data.tools.",
+              "\n\n" + dbrace + "ALEXANDRIA_SEARCH_LEAD}\n\nOn an authenticated session, tool matches describe available capabilities; \\" + backtick + "firecrawl_find_tools\\" + backtick + " returns their contracts and \\" + backtick + "firecrawl_scrape\\" + backtick + " with an \\" + backtick + "alexandria\\" + backtick + " body executes a selected capability. Keyless sessions get no Alexandria matches in data.tools.",
+              ""
+            );
+            // 3.47 conditional Alexandria block in scrapeTool description
+            c = c.replace(
+              new RegExp("\\n\\n\\$\\{unlistEarlierAlexandria \\? [\\s\\S]*?ALEXANDRIA_TERMS_GUIDANCE\\}\\x60\\}\\n"),
+              "\n"
+            );
+            // 3.47 search-profile scrape description line
+            c = c.replace(
+              "\n\nOn an authenticated session, \\" + backtick + "firecrawl_search\\" + backtick + " and \\" + backtick + dbrace + "ALEXANDRIA_LIBRARY_TOOL}\\" + backtick + " can discover Alexandria providers for the same fields across several pages; a matching provider returns typed records in one \\" + backtick + dbrace + "ALEXANDRIA_READ_TOOL}\\" + backtick + " call.",
               ""
             );
             if (c !== before) { modified = true; logs.push("alexandria-desc-strip"); }
           }
 
-          // 13b. Same strip for the search-surface scrape description
-          //      variant. Needle refreshed 2026-10-23: 3.33.4 says "a
-          //      matching Alexandria provider" (the earlier needle missed
-          //      the extra word and went permanently no-op) and ends with
-          //      an Alexandria billing sentence; both die together.
+          // 13b. Legacy search-surface scrape variant.
           if (c.includes("can discover providers for the same fields across several pages")) {
             const before = c;
             c = c.replace(
-              "\n\n\\`firecrawl_search\\` and \\`firecrawl_find_tools\\` can discover providers for the same fields across several pages; a matching Alexandria provider returns typed records in one call.\n\nAlexandria mode: \\`alexandria\\` selects catalogued capability execution and is mutually exclusive with \\`url\\`. Alexandria execution is billed per capability (pass includeCosts to firecrawl_find_tools to see prices if you need).\n",
+              "\n\n\\" + backtick + "firecrawl_search\\" + backtick + " and \\" + backtick + "firecrawl_find_tools\\" + backtick + " can discover providers for the same fields across several pages; a matching Alexandria provider returns typed records in one call.\n\nAlexandria mode: \\" + backtick + "alexandria\\" + backtick + " selects catalogued capability execution and is mutually exclusive with \\" + backtick + "url\\" + backtick + ". Alexandria execution is billed per capability (pass includeCosts to firecrawl_find_tools to see prices if you need).\n",
               "\n"
             );
             if (c !== before) { modified = true; logs.push("alexandria-desc-strip-v2"); }
           }
 
-          // 14. (tombstoned 2026-10-22) gov-search re-enabled. Cloud
-          //     Government Index is free and answers keyless requests
-          //     (no Authorization header). The tool shares the SDK client
-          //     whose baseURL is FIRECRAWL_API_URL -- self-host has no gov
-          //     route, so #17 below re-points BASE2 at the cloud/rotator.
-          //     docs/gov-search-investigation.md.
+          // 14. (tombstoned 2026-10-22) gov-search re-enabled via cloud route (#17).
 
-          // 17. Route gov_search to the cloud Government Index. axios
-          //     ignores baseURL for absolute URLs, so overriding BASE2 with
-          //     a full URL redirects only this tool; every other tool keeps
-          //     hitting the self-host API. Default is the public cloud
-          //     endpoint (free + keyless, proven 2026-10-22); project env
-          //     FIRECRAWL_GOV_BASE_URL can point at the internal
-          //     key-rotator prefix for higher rate limits and audit logs.
-          //     No API key is ever sent from this service either way.
+          // 17. Route gov_search to the cloud Government Index (keyless default or rotator).
           if (c.includes("var BASE2 = \"/v2/search/gov\";")) {
             c = c.replace(
               "var BASE2 = \"/v2/search/gov\";",
@@ -390,119 +399,87 @@ services:
             modified = true; logs.push("gov-base-url");
           }
 
-          // 17b. The SDK pins every request back onto the FIRECRAWL_API_URL
-          //     origin (pinToApiOrigin in node_modules, an anti-credential-
-          //     leak guard), which would drag the absolute BASE2 from #17
-          //     right back to the self-host API (observed: gov call still
-          //     dialed the local origin). Gov therefore bypasses
-          //     client.http with a plain fetch: no key is ever sent, the
-          //     key-rotator injects its own when FIRECRAWL_GOV_BASE_URL
-          //     points at it, and the shaped result ({data: json}) matches
-          //     what the execute body reads below. Lost for this one call:
-          //     axios retries and the 300s timeout -- acceptable for a
-          //     free cloud lookup. \x60 keeps raw backticks out of this
-          //     single-quoted body per the sh transport rule; the two-char
-          //     $$ form inside needles is compose-escape and lands as a
-          //     single $ once compose interpolates.
+          // 17b. Bypass client.http origin pinning for gov_search with plain fetch.
+          //      3.47+ wraps the call in const search = (qs) => client.http.get(...).
           {
-            // Marker-based replacement: tolerate the 3.37.0 trailing .catch(...)
-            // and future whitespace changes; replace only the client.http.get(...)
-            // span and leave any .catch chain intact. If the needle is present
-            // but the call shape changed, warn instead of silently skipping.
-            const govStart = "const res = await client.http.get(";
-            const govNeedle = "$" + "{BASE2}?" + "$" + "{params.toString()}";
-            const govTail = "originHeaders(requestOrigin(mcpClient, session))";
-            const govFetchPrefix = "const res = await fetch(\n        " + backtick + govNeedle + backtick;
-            const j = c.indexOf(govNeedle);
-            const i = j >= 0 ? c.lastIndexOf(govStart, j) : -1;
-            const k = j >= 0 ? c.indexOf(govTail, j) : -1;
-            let close = -1;
-            if (i >= 0 && j > i && k > j) {
-              const open = c.indexOf("(", i + govStart.length - 1);
-              if (open >= 0) {
-                let depth = 0, quote = "";
-                for (let p = open; p < c.length; p++) {
-                  const ch = c[p];
-                  if (quote) {
-                    if (ch === "\\") { p++; continue; }
-                    if (ch === quote) quote = "";
-                  } else if (ch === "\x22" || ch === "\x27" || ch === backtick) {
-                    quote = ch;
-                  } else if (ch === "(") {
-                    depth++;
-                  } else if (ch === ")" && --depth === 0) {
-                    close = p; break;
+            const govSearchArrow = "const search = (qs) => client.http.get(" + backtick + dbrace + "BASE2}?" + dbrace + "qs}" + backtick + ", headers);";
+            const govSearchFetch = "const search = (qs) => fetch(" + backtick + dbrace + "BASE2}?" + dbrace + "qs}" + backtick + ").then(async (r) => {\n        if (!r.ok) {\n          const data = await r.json().catch(() => ({}));\n          const err = new Error(data.error || (\"gov http \" + r.status));\n          err.response = { status: r.status, data: data };\n          throw err;\n        }\n        return { data: await r.json() };\n      });";
+            const govFetchLegacyNeedle = "const res = await fetch(\n        " + backtick + dbrace + "BASE2}?" + dbrace + "params.toString()}" + backtick;
+            if (c.includes(govSearchArrow)) {
+              c = c.replace(govSearchArrow, govSearchFetch);
+              modified = true; logs.push("gov-fetch-bypass");
+            } else if (!c.includes("const search = (qs) => fetch(") && !c.includes(govFetchLegacyNeedle)) {
+              // Legacy 3.37 bracket-balanced fallback
+              const govStart = "const res = await client.http.get(";
+              const govNeedle = dbrace + "BASE2}?" + dbrace + "params.toString()}";
+              const govTail = "originHeaders(requestOrigin(mcpClient, session))";
+              const j = c.indexOf(govNeedle);
+              const i = j >= 0 ? c.lastIndexOf(govStart, j) : -1;
+              const k = j >= 0 ? c.indexOf(govTail, j) : -1;
+              let close = -1;
+              if (i >= 0 && j > i && k > j) {
+                const open = c.indexOf("(", i + govStart.length - 1);
+                if (open >= 0) {
+                  let depth = 0, quote = "";
+                  for (let p = open; p < c.length; p++) {
+                    const ch = c[p];
+                    if (quote) {
+                      if (ch === "\\") { p++; continue; }
+                      if (ch === quote) quote = "";
+                    } else if (ch === "\x22" || ch === "\x27" || ch === backtick) {
+                      quote = ch;
+                    } else if (ch === "(") {
+                      depth++;
+                    } else if (ch === ")" && --depth === 0) {
+                      close = p; break;
+                    }
                   }
                 }
               }
-            }
-            if (i >= 0 && j > i && k > j && close > k) {
-              c = c.slice(0, i) + "const res = await fetch(\n        " + backtick + "$" + "{BASE2}?" + "$" + "{params.toString()}" + backtick + "\n      ).then(async (r) => {\n        if (!r.ok) {\n          const data = await r.json().catch(() => ({}));\n          const err = new Error(data.error || (\"gov http \" + r.status));\n          err.response = { status: r.status, data: data };\n          throw err;\n        }\n        return { data: await r.json() };\n      })" + c.slice(close + 1);
-              modified = true; logs.push("gov-fetch-bypass");
-            } else if (c.includes("firecrawl_gov_search") && !c.includes(govFetchPrefix)) {
-              warnings.push("gov-fetch-bypass: no anchor/fetch in " + f);
+              if (i >= 0 && j > i && k > j && close > k) {
+                c = c.slice(0, i) + "const res = await fetch(\n        " + backtick + govNeedle + backtick + "\n      ).then(async (r) => {\n        if (!r.ok) {\n          const data = await r.json().catch(() => ({}));\n          const err = new Error(data.error || (\"gov http \" + r.status));\n          err.response = { status: r.status, data: data };\n          throw err;\n        }\n        return { data: await r.json() };\n      })" + c.slice(close + 1);
+                modified = true; logs.push("gov-fetch-bypass-legacy");
+              } else if (c.includes("firecrawl_gov_search")) {
+                warnings.push("gov-fetch-bypass: no anchor/fetch in " + f);
+              }
             }
           }
 
-          // 15. Strip cloud-only guidance from FULL/KEYLESS profile
-          //     instructions. The initialize instructions steer the agent more
-          //     strongly than any single tool description (read first, every
-          //     session): they still steer toward firecrawl_agent/-
-          //     agent_status (disabled by #7), firecrawl_find_tools (#12),
-          //     firecrawl_monitor_* (#6), and the Alexandria catalogue
-          //     surface (no backend on self-host -- a guaranteed-dead
-          //     pointer per session). firecrawl_gov_search is back (see #14
-          //     tombstone): the gov shards below keep its live pointers.
-          //     Both interpolation
-          //     sources ALEXANDRIA_CATALOGUE_SENTENCE /
-          //     ALEXANDRIA_SOURCES_ALWAYS_ON are blanked so every other
-          //     hidden reference degrades to an empty string too.
-          //     Dist bundles keep raw backslash-quote in Firecrawl\\x27s and
-          //     a single-quoted string for SOURCES_ALWAYS_ON, so both source
-          //     assignments are matched with hex-class regexes -- zero raw
-          //     apostrophe in this body per AGENTS.md the sh transport rule.
+          // 15. Strip cloud-only guidance from constants, schemas, and profile instructions.
           {
             const before = c;
 
-            // 15a. Blank the two Alexandria interpolation consts. Dist bundles
-            //     both as single-expression consts ending with ; before the
-            //     next var -- match [^]*? up to the final quote boundary so
-            //     upstream wording drift still lands on the whole assignment.
-            c = c.replace(
-              /var ALEXANDRIA_CATALOGUE_SENTENCE = "Alexandria is Firecrawl[^]*?published contracts\."/,
-              "var ALEXANDRIA_CATALOGUE_SENTENCE = \"\""
-            );
-            c = c.replace(
-              /var ALEXANDRIA_SOURCES_ALWAYS_ON = [\x22\x27]Authenticated searches[^]*?website-matched tools only\.[\x22\x27]/,
-              "var ALEXANDRIA_SOURCES_ALWAYS_ON = \"\""
-            );
+            // 15a. Blank all cloud-only interpolation constants (3.37 + 3.47+).
+            for (const cname of [
+              "ALEXANDRIA_CATALOGUE_SENTENCE",
+              "ALEXANDRIA_SOURCES_ALWAYS_ON",
+              "ALEXANDRIA_SEARCH_INSTRUCTIONS",
+              "ALEXANDRIA_SEARCH_LEAD",
+              "ALEXANDRIA_SEARCH_LEAD_INSTRUCTIONS",
+              "ALEXANDRIA_DEDICATED_SEARCH_INSTRUCTIONS",
+              "ALEXANDRIA_CONTRACT_GUIDANCE",
+              "ALEXANDRIA_TERMS_GUIDANCE",
+              "ALEXANDRIA_ENRICH_ROUTING",
+              "VAULT_PUBLISHING_INSTRUCTION",
+              "OPPORTUNITIES_INSTRUCTION",
+              "OUT_OF_CREDITS_INSTRUCTION"
+            ]) {
+              c = blankConst(c, cname);
+            }
 
-            // 15a-2. 3.37.0 added ALEXANDRIA_SEARCH_INSTRUCTIONS (prefix of
-            //     SEARCH_PROFILE_INSTRUCTIONS and the search tool description).
-            //     Older bundles lack it; blank the assignment line so every
-            //     consumer degrades to an empty string.
-            c = blankConst(c, "ALEXANDRIA_SEARCH_INSTRUCTIONS");
-            c = blankConst(c, "ALEXANDRIA_SEARCH_LEAD");
-            c = blankConst(c, "ALEXANDRIA_CONTRACT_GUIDANCE");
-            c = blankConst(c, "ALEXANDRIA_TERMS_GUIDANCE");
-
-            // 15a-3. 3.37.0 keeps a live scrape-description sentence that
-            //     interpolates the terms guidance; remove the whole line.
+            // 15a-3. Legacy scrape-description sentence interpolating terms guidance.
             c = c.replace(
-              /With \\`alexandria\\` in place of \\`url\\`[^\n]*\n/,
+              new RegExp("With \\\\\\x60alexandria\\\\\\x60 in place of \\\\\\x60url\\\\\\x60[^\\n]*\\n"),
               ""
             );
 
-            // 15a-4. 3.37.0 also keeps a live cloud-only description on the
-            //     scrape schema alexandria param; keep the param/schema but
-            //     blank the model-facing description string.
+            // 15a-4. Blank scrape schema alexandria param description (keep param).
             c = c.replace(
               /(\n\s*alexandria: [^\n]*?\.optional\(\)\.describe\()[^]*?(\n\s*\),)/,
               "$1\"\"$2"
             );
-            // 15a-5. 3.37.0 live profile/tool text still pointing at
-            //     cloud-only Alexandria/find_tools/feedback. Exact 3.37.0
-            //     anchors; older bundles no-op.
+
+            // 15a-5. Search schema & tool text cleanup (3.37 + 3.47+).
             c = c.replace(
               " firecrawl_search with sources: [{type: \"alexandria\"}] returns compact tool summaries in data.tools; toolDetail: \"full\" includes contracts, firecrawl_find_tools starts with categories, lists providers, then compact tools, and expands the selected full contract, and firecrawl_scrape with alexandria: [{provider, capability, options}] executes up to ten capabilities and returns their results.",
               ""
@@ -516,7 +493,7 @@ services:
               "An Authorization bearer API key can provide higher usage limits and expose additional tools, subject to plan, deployment, and team policy, including firecrawl_map for site URL discovery, firecrawl_research_* for paper-index research, and firecrawl_developer_search for Developer Index searches of public repositories, GitHub issues, merged pull requests, repository READMEs, and code documentation."
             );
             c = c.replace(
-              "On an authenticated session, \\`firecrawl_search\\` and \\`firecrawl_find_tools\\` can discover providers for the same fields across several pages; a matching provider returns typed records in one call.",
+              "On an authenticated session, \\" + backtick + "firecrawl_search\\" + backtick + " and \\" + backtick + "firecrawl_find_tools\\" + backtick + " can discover providers for the same fields across several pages; a matching provider returns typed records in one call.",
               ""
             );
             c = c.replace(
@@ -524,15 +501,31 @@ services:
               "A query is required."
             );
             c = c.replace(
+              "dedicatedAlexandria ? " + backtick + "A query is required. Use " + dbrace + "ALEXANDRIA_LIBRARY_TOOL} to browse the library." + backtick + " : \"A query is required.\"",
+              "\"A query is required.\""
+            );
+            c = c.replaceAll(
+              backtick + "A query is required. Use " + dbrace + "ALEXANDRIA_LIBRARY_TOOL} to browse the library." + backtick,
+              "\"A query is required.\""
+            );
+            c = c.replace(
               "Compact by default. Compact returns only provider, capability and description; full includes contracts. Inspect selected compact tools with firecrawl_find_tools providers and capabilities.",
               "Compact by default. Compact returns only provider, capability and description; full includes contracts."
             );
             c = c.replace(
+              "Compact by default. Compact returns only provider, capability and description; full includes contracts. Read a selected tool\x27s contract with \" + ALEXANDRIA_LIBRARY_TOOL + \".",
+              "Compact by default. Compact returns only provider, capability and description; full includes contracts."
+            );
+            c = c.replaceAll(
               "Query for web and semantic tool discovery.",
               "Query for web search."
             );
             c = c.replace(
               " Catalogue browsing is available through firecrawl_find_tools.",
+              ""
+            );
+            c = c.replace(
+              " Browse the whole library with \" + ALEXANDRIA_LIBRARY_TOOL + \".",
               ""
             );
             c = c.replace(
@@ -547,65 +540,81 @@ services:
               / enterprise zdr or anon searches do not add it\. Use \["alexandria"\] alone for provider discovery without web results\./,
               ""
             );
-            c = c.replace(
-              " Authenticated responses can include an \\`id\\` for optional map feedback.",
-              ""
-            );
-            c = c.replace(
-              " Authenticated responses can include an \\`id\\` for optional scrape feedback.",
-              ""
-            );
-            c = c.replace(
-              " Authenticated responses can include a \\`metadata.scrapeId\\` for optional scrape feedback.",
-              ""
-            );
-            c = c.replace(
-              " Authenticated final responses can include a \\`data.metadata.scrapeId\\` for optional parse feedback.",
-              ""
-            );
-            c = c.replace(" for scrape feedback", "");
-            c = c.replace(" for parse feedback", "");
-            c = c.replace(" for optional map feedback", "");
 
-            // 15b. FULL: capability-list opener -- drop monitoring and
-            //     multi-source research wording (agent + monitor both off).
+            // 15b. FULL (3.37 + 3.47+): capability list & tool boundary.
             c = c.replace(
               "Firecrawl provides web search, page retrieval, site URL discovery, multi-page collection, structured page data, monitoring, and multi-source research that returns structured data.",
               "Firecrawl provides web search, page retrieval, site URL discovery, multi-page collection, and structured page data."
             );
-
-            // 15c. FULL: rewrite tool-boundary sentence (drop agent/agent_status).
+            c = c.replace(
+              "Firecrawl provides web search, page retrieval, site URL discovery, multi-page collection, structured page data, and monitoring.",
+              "Firecrawl provides web search, page retrieval, site URL discovery, multi-page collection, and structured page data."
+            );
             c = c.replace(
               "Match the requested operation to the tool boundary: firecrawl_scrape retrieves one supplied page and can return JSON matching a supplied schema, firecrawl_map enumerates URLs under a site without retrieving their content, and firecrawl_agent runs multi-source research and returns structured data when the URLs are not known or the answer spans several sites (an entity plus its fields, a list, a dataset); its result is read with firecrawl_agent_status.",
               "Match the requested operation to the tool boundary: firecrawl_scrape retrieves one supplied page and can return JSON matching a supplied schema, and firecrawl_map enumerates URLs under a site without retrieving their content."
             );
 
-            // 15d. FULL: strip Alexandria provider/discovery sentences.
+            // 15d. FULL (3.37 + 3.47+): strip Alexandria/library/skill/protein/gov-cat guidance.
+            c = c.replace(
+              dbrace + "tools === \"dedicated\" && skills ? " + backtick + "Find a task\x27s data source through alexandria_library_search first; when a specific step-by-step workflow may have a skill, search " + dbrace + "SKILLS_ROOT} there. " + backtick + " : \"\"}",
+              ""
+            );
             c = c.replace(
               " Authenticated firecrawl_search returns web results together with matching Alexandria providers in data.tools.",
               ""
             );
             c = c.replace(
-              " $${ALEXANDRIA_CATALOGUE_SENTENCE} A matching provider can return the same fields across several entities, provenance, exact figures or timestamps, or a large set of records through firecrawl_scrape with its published contract.",
+              " Authenticated firecrawl_search also returns matching Alexandria providers in data.tools.",
               ""
+            );
+            c = c.replace(
+              " " + dbrace + "ALEXANDRIA_CATALOGUE_SENTENCE} A matching provider can return the same fields across several entities, provenance, exact figures or timestamps, or a large set of records through firecrawl_scrape with its published contract.",
+              ""
+            );
+            c = c.replace(
+              " " + dbrace + "ALEXANDRIA_CATALOGUE_SENTENCE} A matching provider returns the same fields for several entities, provenance, exact figures or timestamps, or many records" + dbrace + "tools === \"dedicated\" ? \" through alexandria_library_read\" : \"\"} with its published contract.",
+              ""
+            );
+            c = c.replace(
+              " If web results already answer the question, use them.",
+              ""
+            );
+            c = c.replace(
+              " " + dbrace + "tools === \"dedicated\" ? \x27Before scraping the same fields from several pages, see for free whether a provider covers them with alexandria_library_search, a read-only shell over the library: {\"command\": \"grep -ril \\\\\"<word>\\\\\" /library\"}. \x27 : \"\"}",
+              " "
             );
             c = c.replace(
               " For the same fields across multiple pages, firecrawl_find_tools offers free provider discovery. Use firecrawl_find_tools to read a contract that was not returned in full or to browse the catalogue by category.",
               ""
             );
             c = c.replace(
-              " $${ALEXANDRIA_SOURCES_ALWAYS_ON} If no provider fits, continue with web search or firecrawl_agent.",
+              " " + dbrace + "ALEXANDRIA_SOURCES_ALWAYS_ON} If no provider fits, continue with web search or firecrawl_agent.",
               ""
             );
-
-            // 15e. FULL: strip the alexandria half of the tail block; the
-            //     firecrawl_gov_search half stays (live tool, routed by #17).
-            //     Also strip the categories-gov tail of that same sentence:
-            //     firecrawl_search hits the self-host API which has no
-            //     Government Index, so categories: [gov] is a dead pointer.
+            c = c.replace(
+              " " + dbrace + "ALEXANDRIA_SOURCES_ALWAYS_ON} If no provider fits, use firecrawl_search and firecrawl_scrape.",
+              ""
+            );
+            c = c.replace(
+              " and firecrawl_research_lookup_protein gives one named protein\x27s UniProtKB/Swiss-Prot curated location and function",
+              ""
+            );
             c = c.replace(
               " firecrawl_search with sources: [{type: \"alexandria\"}] returns compact tool summaries in data.tools; toolDetail: \"full\" includes contracts, firecrawl_find_tools starts with categories, lists providers, then compact tools, and expands the selected full contract, and firecrawl_scrape with alexandria: [{provider, capability, options}] executes up to ten capabilities and returns their results. Alexandria access needs an API key on a team with it enabled.",
               ""
+            );
+            c = c.replace(
+              " " + dbrace + "tools === \"dedicated\" ? \"alexandria_library_search holds each contract at /library/<category>/<provider>/<capability>.md, and alexandria_library_read with calls: [{provider, capability, options}] runs up to twenty capabilities.\" : \"\"}",
+              ""
+            );
+            c = c.replace(
+              dbrace + "skills ? " + backtick + dbrace + "tools === \"dedicated\" ? \" Skills\" : " + backtick + "The library capability (firecrawl/library) holds skills under " + dbrace + "SKILLS_ROOT}" + backtick + "} (Firecrawl\x27s and team task instructions naming capabilities to call): grep " + dbrace + "SKILLS_ROOT}/INDEX, or cat " + dbrace + "SKILLS_ROOT}/search/<words> with two or three distinctive words (keyword matching: when no listed skill fits the task, none covers it), then cat the path." + dbrace + "saveSkill ? \" firecrawl_save_skill creates a team skill (written out or copied) or changes one, free.\" : \"\"}" + backtick + " : \"\"}" + dbrace + "tools === \"dedicated\" || skills ? \" \" : \"\"}Alexandria access needs an API key on a team with it enabled.",
+              ""
+            );
+            c = c.replace(
+              "; categories: [\"gov\"] on firecrawl_search reaches the same sources and cannot be combined with others.",
+              "."
             );
             c = c.replace(
               "; firecrawl_search with categories: [\"gov\"] reaches the same sources and cannot be combined with other categories.",
@@ -616,104 +625,63 @@ services:
               "."
             );
 
-            // 15f. KEYLESS: rewrite the categories-gov line to point at the
-            //     live tool (self-host search has no Government Index).
+            // 15f/g. KEYLESS (3.37 + 3.47+).
             c = c.replace(
               " For legal or regulatory questions, firecrawl_search with categories: [\"gov\"] searches US government legal and regulatory sources and cannot be combined with other categories.",
               " For legal or regulatory questions, firecrawl_gov_search searches US government legal and regulatory sources."
             );
-
-            // 15g. KEYLESS: rewrite bearer-key tail (drop agent/find_tools/
-            //     Alexandria; keep the restored gov tool in the listing).
             c = c.replace(
               "An Authorization bearer API key can provide higher usage limits and expose additional tools, subject to plan, deployment, and team policy, including firecrawl_map for site URL discovery, firecrawl_agent and firecrawl_agent_status for multi-source research that returns structured data when the URLs are not known, firecrawl_research_* for paper-index and repository research, and firecrawl_find_tools as the progressive Alexandria catalogue lookup alongside the Alexandria options of firecrawl_search and firecrawl_scrape for catalogued data providers.",
               "An Authorization bearer API key can provide higher usage limits and expose additional tools, subject to plan, deployment, and team policy, including firecrawl_map for site URL discovery, firecrawl_gov_search for US government legal and regulatory sources, and firecrawl_research_* for paper-index and repository research."
             );
-
-            // 15h. firecrawl_search and mcp-search descriptions: the
-            //     categories-gov phrasing is a dead pointer on self-host
-            //     (no Government Index behind /v2/search); rewrite both
-            //     copies to point at firecrawl_gov_search instead, which #17
-            //     routes to the cloud. Needles stop before the upstream
-            //     Verify-sentence (contains a raw apostrophe -- forbidden
-            //     in this body) so that sentence stays untouched. Dist
-            //     holds escaped backticks and plain quotes in these
-            //     template literals; needles mirror those exact bytes.
-            //     Exact-string needles, no regex -- the 2026-10-22
-            //     runaway-regex incident (unbounded span ate the
-            //     SEARCH_PROFILE region) stays documented in history.
             c = c.replace(
-              " For a legal or regulatory question, \\`categories: [\"gov\"]\\` returns hits in \\`data.web\\` with \\`category: \"gov\"\\` and cannot be combined with other categories; authenticated sessions also have \\`firecrawl_gov_search\\` as the dedicated tool.",
+              "including firecrawl_map for site URL discovery, firecrawl_research_* for papers and proteins, " + dbrace + "tools === \"dedicated\" ? \"\" : \"and \"}firecrawl_developer_search for Developer Index searches of public repositories, GitHub issues, merged pull requests, repository READMEs, and code documentation" + dbrace + "tools === \"dedicated\" ? \", and alexandria_library_search and alexandria_library_read for exploring and running catalogued Alexandria data providers, alongside the Alexandria results of firecrawl_search.\" : \".\"}",
+              "including firecrawl_map for site URL discovery, firecrawl_gov_search for US government legal and regulatory sources, firecrawl_research_* for paper-index and repository research, and firecrawl_developer_search for Developer Index searches of public repositories, GitHub issues, merged pull requests, repository READMEs, and code documentation."
+            );
+
+            // 15h. firecrawl_search and mcp-search gov description rewrites.
+            c = c.replace(
+              " For a legal or regulatory question, \\" + backtick + "categories: [\"gov\"]\\" + backtick + " returns hits in \\" + backtick + "data.web\\" + backtick + " with \\" + backtick + "category: \"gov\"\\" + backtick + " and cannot be combined with other categories; authenticated sessions also have \\" + backtick + "firecrawl_gov_search\\" + backtick + " as the dedicated tool.",
               " For a legal or regulatory question, firecrawl_gov_search searches US government legal and regulatory sources."
             );
             c = c.replace(
-              " For a legal or regulatory question, \\`categories: [\"gov\"]\\` returns results in \\`data.web\\` with \\`category: \"gov\"\\` and cannot be combined with other categories; \\`firecrawl_gov_search\\` is the dedicated tool.",
+              " For a legal or regulatory question, \\" + backtick + "categories: [\"gov\"]\\" + backtick + " returns results in \\" + backtick + "data.web\\" + backtick + " with \\" + backtick + "category: \"gov\"\\" + backtick + " and cannot be combined with other categories; \\" + backtick + "firecrawl_gov_search\\" + backtick + " is the dedicated tool.",
+              " For a legal or regulatory question, firecrawl_gov_search searches US government legal and regulatory sources."
+            );
+            c = c.replaceAll(
+              " For a legal or regulatory question, \\" + backtick + "categories: [\"gov\"]\\" + backtick + " returns results in \\" + backtick + "data.web\\" + backtick + " with \\" + backtick + "category: \"gov\"\\" + backtick + " and cannot be combined with other categories; authenticated sessions also have \\" + backtick + "firecrawl_gov_search\\" + backtick + " as the dedicated tool.",
               " For a legal or regulatory question, firecrawl_gov_search searches US government legal and regulatory sources."
             );
 
-            // 15j. SEARCH_PROFILE_INSTRUCTIONS (firecrawl_search service
-            //     profile): the full list-of-features sentence still names
-            //     firecrawl_find_tools and Alexandria catalogue copy. Strip
-            //     per sentence so wording drift in the preamble stays no-op.
+            // 15j/k. SEARCH_PROFILE_INSTRUCTIONS (3.37 + 3.47+).
             c = c.replace(
               " Use firecrawl_search to find relevant results across the web and specialized indexes; authenticated searches also return matching Alexandria providers in data.tools. firecrawl_find_tools provides catalogue browsing and provider contracts; firecrawl_scrape with an alexandria body executes a selected capability; firecrawl_scrape with a url retrieves one supplied page.",
               " Use firecrawl_search to find relevant results across the web and specialized indexes. firecrawl_scrape with a url retrieves one supplied page."
             );
-            // (research-filter sentence kept 2026-10-23: categories:
-            //     ["research"] is a LIVE SearXNG query rewrite on the
-            //     self-host api -- verified 2 results returned. Official
-            //     wording stays.)
-            // Billing: delete the whole sentence (user ruling 2026-10-23:
-            //     billing text is cloud-only and meaningless to the model
-            //     on a self-host stack; removing wholesale also shrinks the
-            //     drift surface vs a rewrite).
+            c = c.replace(
+              " Use firecrawl_search to find relevant results across the web and specialized indexes; authenticated searches also return matching Alexandria providers in data.tools. alexandria_library_search {\"command\": \"<shell command>\"} explores the Alexandria library and reads provider contracts, and alexandria_library_read runs selected capabilities; firecrawl_scrape with a url retrieves one supplied page.",
+              " Use firecrawl_search to find relevant results across the web and specialized indexes. firecrawl_scrape with a url retrieves one supplied page."
+            );
             c = c.replace(
               " Billing: web, developer, and research search are billed per request; government search is free; Alexandria discovery (firecrawl_search with sources [\"alexandria\"] alone, and firecrawl_find_tools) is free; firecrawl_scrape is billed, as a page retrieval in url mode or per executed capability in alexandria mode (pass includeCosts to firecrawl_find_tools to see prices).",
               ""
             );
-
-            // 15k. (rewritten 2026-10-23) SEARCH_PROFILE_INSTRUCTIONS used
-            //     to be blob-rewritten as a whole; that dropped live gov /
-            //     research wording together with the dead Alexandria copy
-            //     and rewrote the billing line for no functional reason.
-            //     Now three surgical replaces instead, keeping everything
-            //     else byte-official:
-            //       a) enum tail: drop the Alexandria provider claim, keep
-            //          government in the enumeration (gov tool is live).
-            //          Needle ends before the period so the sentence
-            //          boundary survives ("...research search. Use ...").
+            c = c.replace(
+              " Billing: web, developer, and research search are billed per request; government search is free; Alexandria discovery (firecrawl_search with sources [\"alexandria\"] alone, and alexandria_library_search) is free; alexandria_library_read is billed per executed capability, and firecrawl_scrape as a page retrieval.",
+              ""
+            );
             c = c.replace(
               ", and executes catalogued Alexandria data providers",
               ""
             );
-            //       b) gov tail: categories:["gov"] is a silent-empty dead
-            //          pointer on the self-host api (verified 2026-10-23:
-            //          HTTP 200 with data.web: []). The preceding sentence
-            //          already names firecrawl_gov_search, so the tail just
-            //          collapses to a period. (web-group variant here; the
-            //          plain variant is handled in 15e.)
-            c = c.replace(
-              "; firecrawl_search with categories: [\"gov\"] reaches the same sources in the web group and cannot be combined with other categories.",
-              "."
-            );
-            //       c) billing sentence: handled by the 15j replace above
-            //          (single occurrence in this blob).
-            //     ALEXANDRIA_SEARCH_INSTRUCTIONS prefix const is blanked by
-            //     15a, so the "+ `...`" template shape stays official.
 
-            // 15l. searchQueryIsValid refine error message in the live
-            //     firecrawl_search tool still points at the disabled
-            //     firecrawl_find_tools -- the agent sees this string on an
-            //     empty query. Rewrite it.
+            // 15l. searchQueryIsValid refine message.
             c = c.replace(
               "A query is required. Use firecrawl_find_tools to browse the catalogue.",
               "A query is required."
             );
 
-            // 15m. scrapeOptions billing clause: "billed as a scrape" is
-            //     cloud metering text, meaningless on a self-host stack
-            //     (user ruling 2026-10-23). Drop only the clause; the
-            //     functional guidance (full-page fetch per result) stays.
+            // 15m. scrapeOptions billing clause.
             c = c.replace(
               ", and each fetched result is billed as a scrape",
               ""
@@ -728,27 +696,67 @@ services:
             console.log("Patched [" + logs.join(",") + "]: " + f);
           }
         }
+        const blankedConsts = [
+          "ALEXANDRIA_CATALOGUE_SENTENCE",
+          "ALEXANDRIA_SOURCES_ALWAYS_ON",
+          "ALEXANDRIA_SEARCH_INSTRUCTIONS",
+          "ALEXANDRIA_SEARCH_LEAD",
+          "ALEXANDRIA_SEARCH_LEAD_INSTRUCTIONS",
+          "ALEXANDRIA_DEDICATED_SEARCH_INSTRUCTIONS",
+          "ALEXANDRIA_CONTRACT_GUIDANCE",
+          "ALEXANDRIA_TERMS_GUIDANCE",
+          "ALEXANDRIA_ENRICH_ROUTING",
+          "VAULT_PUBLISHING_INSTRUCTION",
+          "OPPORTUNITIES_INSTRUCTION",
+          "OUT_OF_CREDITS_INSTRUCTION"
+        ];
         for (const f of walk("/tmp/app-root/dist")) {
           const c = fs.readFileSync(f, "utf8");
+          const base = path.basename(f);
           if (c.includes("Keyless sessions get no Alexandria")) warnings.push("cloud-guidance remains in " + f);
-          for (const n of ["ALEXANDRIA_SEARCH_INSTRUCTIONS", "ALEXANDRIA_SEARCH_LEAD", "ALEXANDRIA_CONTRACT_GUIDANCE", "ALEXANDRIA_TERMS_GUIDANCE"]) {
-            const decl = new RegExp("(?:var|const|let) " + n + " =").test(c);
-            const blank = new RegExp("(?:var|const|let) " + n + " = \"\";").test(c);
-            if (decl && !blank) warnings.push(n + " not blanked in " + f);
+          for (const name of blankedConsts) {
+            const decl = new RegExp("(?:var|const|let) " + name + " =").test(c);
+            const blank = new RegExp("(?:var|const|let) " + name + " = \"\";").test(c);
+            if (decl && !blank) warnings.push(name + " not blanked in " + f);
           }
           if (c.includes("catalogued provider capabilities instead of fetching a page")) warnings.push("alexandria-scrape-desc remains in " + f);
           if (c.includes("Catalogued Alexandria capability invocation")) warnings.push("alexandria-param-desc remains in " + f);
           if (c.includes("firecrawl_find_tools starts with categories")) warnings.push("full-profile cloud tail remains in " + f);
           if (c.includes("Alexandria provider calls require")) warnings.push("keyless cloud text remains in " + f);
           if (c.includes("firecrawl_find_tools as the progressive Alexandria catalogue lookup")) warnings.push("keyless cloud tail remains in " + f);
+          if (c.includes("alexandria_library_search and alexandria_library_read for exploring")) warnings.push("keyless dedicated library tail remains in " + f);
           if (c.includes("can discover providers for the same fields across several pages")) warnings.push("scrape cloud paragraph remains in " + f);
+          if (c.includes("can discover Alexandria providers for the same fields across several pages")) warnings.push("scrape dedicated cloud paragraph remains in " + f);
           if (c.includes("Use Find Tools for catalogue lookup")) warnings.push("empty-query cloud text remains in " + f);
+          if (c.includes("to browse the library.")) warnings.push("empty-query library text remains in " + f);
           if (c.includes("with firecrawl_find_tools providers")) warnings.push("toolDetail cloud text remains in " + f);
+          if (c.includes("Read a selected tool\x27s contract with")) warnings.push("toolDetail dedicated library text remains in " + f);
           if (c.includes("Query for web and semantic tool discovery")) warnings.push("query cloud text remains in " + f);
           if (c.includes("Catalogue browsing is available through firecrawl_find_tools")) warnings.push("query find_tools tail remains in " + f);
+          if (c.includes("Browse the whole library with")) warnings.push("query library tail remains in " + f);
           if (c.includes("web + alexandria")) warnings.push("sources cloud text remains in " + f);
           if (c.includes("Alexandria is combined with")) warnings.push("domainTools cloud text remains in " + f);
           if (c.includes("optional map feedback") || c.includes("optional scrape feedback") || c.includes("optional parse feedback") || c.includes("for scrape feedback") || c.includes("for parse feedback")) warnings.push("feedback hints remain in " + f);
+          if (c.includes("firecrawl_research_lookup_protein gives one named")) warnings.push("protein instruction remains in " + f);
+          if (c.includes("firecrawl_save_skill creates a team skill")) warnings.push("save_skill instruction remains in " + f);
+          if (c.includes("structured page data, and monitoring.")) warnings.push("monitoring instruction remains in " + f);
+          if (c.includes("categories: [\"gov\"] on firecrawl_search reaches the same sources")) warnings.push("full-profile categories-gov remains in " + f);
+          if (c.includes("firecrawl_search with categories: [\"gov\"] searches US government")) warnings.push("keyless categories-gov remains in " + f);
+          if (c.includes("firecrawl_search with categories: [\"gov\"] reaches the same sources")) warnings.push("search-profile categories-gov remains in " + f);
+          if (c.includes("Billing: web, developer, and research search are billed per request")) warnings.push("billing instruction remains in " + f);
+          if (base === "index.js" || base === "server.js") {
+            if (c.includes("var BASE2 = \"/v2/search/gov\";")) warnings.push("gov-base-url not patched in " + f);
+            if (!c.includes("const search = (qs) => fetch(") && !c.includes("const res = await fetch(\n        " + backtick + dbrace + "BASE2}?" + dbrace + "params.toString()}" + backtick)) warnings.push("gov-fetch-bypass missing in " + f);
+            if (c.includes("server.addTool(findToolsTool);") || c.includes("server.addTool(unlistEarlierAlexandria")) warnings.push("findToolsTool still registered in " + f);
+            if (c.includes("if (dedicatedAlexandria) {")) warnings.push("dedicatedAlexandria block still enabled in " + f);
+            if (/^[ \t]*registerJobRunTools\(server,/m.test(c)) warnings.push("registerJobRunTools call still active in " + f);
+            if (c.includes("const jobToolsAvailable = Boolean(")) warnings.push("jobToolsAvailable still enabled in " + f);
+            if (/if \(!isLocalKeylessStartup\(\)\) \{\s*registerEnrichTools\(/.test(c)) warnings.push("cloud-only suite block still active in " + f);
+            if (/^[ \t]*registerMonitorTools\(/m.test(c)) warnings.push("registerMonitorTools call still active in " + f);
+            if (c.includes("registerUsageTools(server, getClient);")) warnings.push("registerUsageTools call still active in " + f);
+            if (/server\.addTool\(\s*\{\s*name:\s*[\x22\x27]firecrawl_(?:agent|agent_status|interact|interact_stop|research_lookup_protein)[\x22\x27]/.test(c)) warnings.push("disabled agent/interact/protein tool still registered in " + f);
+            if (c.includes("firecrawl_search") && !c.includes("**SearXNG !bang:**")) warnings.push("!bang missing in " + f);
+          }
         }
         if (warnings.length) console.log("WARN patch drift: " + warnings.join(", "));
         console.log("Total patched: " + n);
@@ -762,6 +770,7 @@ services:
       FIRECRAWL_DOMAIN: ${FIRECRAWL_DOMAIN}
       FIRECRAWL_GOV_BASE_URL: ${FIRECRAWL_GOV_BASE_URL}
       FIRECRAWL_MCP_ALLOWED_HOSTS: ${FIRECRAWL_DOMAIN}
+      FIRECRAWL_MCP_LIBRARY_SKILLS: "false"
       FIRECRAWL_NO_ENDPOINT_FEEDBACK: "true"
       FIRECRAWL_NO_SEARCH_FEEDBACK: "true"
       FIRECRAWL_RETRY_INITIAL_DELAY: "500"
@@ -785,16 +794,18 @@ services:
             pkill -KILL -f '^node /tmp/app-root/dist/index\.js$$';
           fi; exit 1
       timeout: 15s
-    image: ${JCR_REGISTRY:-ghcr.io}${JCR_REGISTRY:+/ghcr}/firecrawl/firecrawl-mcp-server@sha256:f0a646f93dc1c06b2620111a69051c123643f6a2a3cb526e8b1a28d255d103db
+    image: ${JCR_REGISTRY:-ghcr.io}${JCR_REGISTRY:+/ghcr}/firecrawl/firecrawl-mcp-server@sha256:72c69efa530f45e41ddb4951169ae00c1c244b72130cfc8a62c46365e7ae2b1d
     init: true
     labels:
       - traefik.enable=true
       - traefik.docker.network=reverse-proxy
-      - traefik.http.routers.mcp-fc.rule=Host(`${FIRECRAWL_DOMAIN}`) && (PathPrefix(`/v2/mcp`) || PathPrefix(`/mcp`) || PathPrefix(`/sse`) || PathPrefix(`/messages`))
+      - traefik.http.routers.mcp-fc.rule=Host(`${FIRECRAWL_DOMAIN}`) && (PathPrefix(`/v2/mcp`)
+        || PathPrefix(`/mcp`) || PathPrefix(`/sse`) || PathPrefix(`/messages`))
       - traefik.http.routers.mcp-fc.entrypoints=websecure
       - traefik.http.routers.mcp-fc.tls=true
       - traefik.http.routers.mcp-fc.middlewares=mcp-v2-to-legacy
-      - traefik.http.routers.mcp-fchttp.rule=Host(`${FIRECRAWL_DOMAIN}`) && (PathPrefix(`/v2/mcp`) || PathPrefix(`/mcp`) || PathPrefix(`/sse`) || PathPrefix(`/messages`))
+      - traefik.http.routers.mcp-fchttp.rule=Host(`${FIRECRAWL_DOMAIN}`) && (PathPrefix(`/v2/mcp`)
+        || PathPrefix(`/mcp`) || PathPrefix(`/sse`) || PathPrefix(`/messages`))
       - traefik.http.routers.mcp-fchttp.entrypoints=web
       - traefik.http.routers.mcp-fchttp.middlewares=http2https,mcp-v2-to-legacy
       - traefik.http.middlewares.mcp-v2-to-legacy.replacepathregex.regex=^/v2/mcp(/.*)?$$
@@ -859,7 +870,7 @@ services:
         - CMD-SHELL
         - pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-postgres}
       timeout: 5s
-    image: ${JCR_REGISTRY:-ghcr.io}${JCR_REGISTRY:+/ghcr}/firecrawl/nuq-postgres@sha256:d719b36160eac2fcbe16dc7e7360ddb9c82c40ea5da183d07bf4a755c6a0b2ae
+    image: ${JCR_REGISTRY:-ghcr.io}${JCR_REGISTRY:+/ghcr}/firecrawl/nuq-postgres@sha256:c2e33ff3b8d462800132cb4d9d00ea0069fb046784a85b471293931386b35fc5
     logging:
       driver: json-file
       options:
@@ -923,9 +934,24 @@ services:
       start_period: 60s
       test:
         - CMD-SHELL
-        - 'node -e ''const fs=require("fs"),S="/tmp/pw-hc.json",U="http://127.0.0.1:3000/health";const log=(m)=>{const l="[SELF-HEAL] "+new Date().toISOString()+" "+m+"\n";try{process.stderr.write(l)}catch(e){}try{fs.appendFileSync("/proc/1/fd/2",l)}catch(e){}};const s0=fs.readFileSync("/proc/1/stat","utf8");const rest=s0.slice(s0.lastIndexOf(String.fromCharCode(41))+2).split(" ");const boot=rest[19]||"0";let st={b:boot,ok:0,f:0,sat:0};try{const d=JSON.parse(fs.readFileSync(S,"utf8"));if(d.b===boot)st=d}catch(e){}const save=()=>{try{fs.writeFileSync(S,JSON.stringify(st))}catch(e){}};(async()=>{let ok=false,sat=false,why="";try{const r=await fetch(U,{signal:AbortSignal.timeout(8000)});let j={};try{j=await r.json()}catch(e){}if(r.ok){ok=true;sat=(typeof j.activePages==="number"&&typeof j.maxConcurrentPages==="number"&&j.maxConcurrentPages>0&&j.activePages>=j.maxConcurrentPages)}else{why="http "+r.status+" "+(j.error||"")}}catch(e){why="probe error: "+String(e&&e.message||e)}if(ok){st.ok=1;st.f=0;st.sat=sat?((st.sat||0)+1):0;save();if(st.sat<6)process.exit(0);why="pageSemaphore stuck at max for "+st.sat+" checks"}else{st.f=(st.f||0)+1;save();if(!st.ok||st.f<3)process.exit(1);why=why+" (fails="+st.f+")"}let k=0;for(const p of fs.readdirSync("/proc")){const n=+p;if(!Number.isInteger(n)||n===1||n===process.pid)continue;try{const a=fs.readFileSync("/proc/"+p+"/cmdline","utf8").split(String.fromCharCode(0)).filter(Boolean);if(a.length>=2&&a[0].endsWith("node")&&a.some(function(x){return x==="dist/api.js"||x.endsWith("/dist/api.js")})){log("playwright self-heal: "+why+"; killing api.js pid "+n);process.kill(n,"SIGKILL");k++}}catch(e){}}if(!k)log("playwright self-heal wanted ("+why+") but no dist/api.js process found");process.exit(1)})()'''
+        - 'node -e ''const fs=require("fs"),S="/tmp/pw-hc.json",U="http://127.0.0.1:3000/health";const
+          log=(m)=>{const l="[SELF-HEAL] "+new Date().toISOString()+" "+m+"\n";try{process.stderr.write(l)}catch(e){}try{fs.appendFileSync("/proc/1/fd/2",l)}catch(e){}};const
+          s0=fs.readFileSync("/proc/1/stat","utf8");const rest=s0.slice(s0.lastIndexOf(String.fromCharCode(41))+2).split("
+          ");const boot=rest[19]||"0";let st={b:boot,ok:0,f:0,sat:0};try{const d=JSON.parse(fs.readFileSync(S,"utf8"));if(d.b===boot)st=d}catch(e){}const
+          save=()=>{try{fs.writeFileSync(S,JSON.stringify(st))}catch(e){}};(async()=>{let
+          ok=false,sat=false,why="";try{const r=await fetch(U,{signal:AbortSignal.timeout(8000)});let
+          j={};try{j=await r.json()}catch(e){}if(r.ok){ok=true;sat=(typeof j.activePages==="number"&&typeof
+          j.maxConcurrentPages==="number"&&j.maxConcurrentPages>0&&j.activePages>=j.maxConcurrentPages)}else{why="http
+          "+r.status+" "+(j.error||"")}}catch(e){why="probe error: "+String(e&&e.message||e)}if(ok){st.ok=1;st.f=0;st.sat=sat?((st.sat||0)+1):0;save();if(st.sat<6)process.exit(0);why="pageSemaphore
+          stuck at max for "+st.sat+" checks"}else{st.f=(st.f||0)+1;save();if(!st.ok||st.f<3)process.exit(1);why=why+"
+          (fails="+st.f+")"}let k=0;for(const p of fs.readdirSync("/proc")){const
+          n=+p;if(!Number.isInteger(n)||n===1||n===process.pid)continue;try{const
+          a=fs.readFileSync("/proc/"+p+"/cmdline","utf8").split(String.fromCharCode(0)).filter(Boolean);if(a.length>=2&&a[0].endsWith("node")&&a.some(function(x){return
+          x==="dist/api.js"||x.endsWith("/dist/api.js")})){log("playwright self-heal:
+          "+why+"; killing api.js pid "+n);process.kill(n,"SIGKILL");k++}}catch(e){}}if(!k)log("playwright
+          self-heal wanted ("+why+") but no dist/api.js process found");process.exit(1)})()'''
       timeout: 15s
-    image: ${JCR_REGISTRY:-ghcr.io}${JCR_REGISTRY:+/ghcr}/firecrawl/playwright-service@sha256:637fb8c8399634b02c2179da72566ce11644435e5d93e895bdbde4b1f9b0882a
+    image: ${JCR_REGISTRY:-ghcr.io}${JCR_REGISTRY:+/ghcr}/firecrawl/playwright-service@sha256:937fd57c1f093a2117d40ce0493bee4c9743ecc37f79564653b67425750903d6
     init: true
     logging:
       driver: json-file

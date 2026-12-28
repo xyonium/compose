@@ -8,20 +8,35 @@
 > 项目 env 注入（见下方凭据表）。清洗前历史（含 2026-09 自 xyonium/firecrawl 迁入的
 > digest 链）已销毁，仅 backup bundle 留存仓库 backups/（不进 git）。
 
+> **当前上游钉版与兼容层（2026-12-28）**：`docker-compose.yaml` 已通过 compose v5.8.1 重新生成并钉到 2026-12-28 最新 4 个上游 digest（`firecrawl` v2.11.989 / `firecrawl-mcp-server` 3.47+ / `playwright-service` / `nuq-postgres`）。由于上游 `#5300` 删除了 RunPod OCR、`#6058` 删除了内置 `research-proxy` 路由与 `RESEARCH_PROXY_URL` 读取，本栈不再依赖上游官方开关，而是通过唯一源码 [`scripts/api-compat-preload.js`](scripts/api-compat-preload.js) 在 API 启动时注入扩展兼容层（`fc-compat`），恢复扫描件 OCR 与 research/developer 端点及 `categories` 路由。
+
 | 文件 | 用途 | 谁来改 |
 |---|---|---|
-| `docker-compose.yaml` | **预合并生成文件**：上游 compose + 平台自定义层合并后的最终结果，且 firecrawl 系镜像已按 digest 钉版，部署平台直接使用它（`${VAR}` 变量保留，由平台的项目 env 注入） | **只由机器人生成**，手改会被覆盖 |
+| `docker-compose.yaml` | **预合并生成文件**：上游 compose + 平台自定义层合并后的最终结果，且 firecrawl 系镜像已按 digest 钉版，部署平台直接使用它（`${VAR}` 变量保留，由平台的项目 env 注入） | **只由机器人/同步流程生成**，手改会被覆盖 |
 | `docker-compose.upstream.yaml` | 上游 [firecrawl/firecrawl](https://github.com/firecrawl/firecrawl) 的原样拷贝 | **只由机器人改** |
-| `docker-compose.portainer.yaml` | 我们的全部自定义（镜像源、restart、traefik、reverse-proxy 网络、api 启动 patch、数据卷） | **要调整部署只改这个文件** |
+| `docker-compose.portainer.yaml` | 我们的全部自定义（镜像源、restart、traefik、reverse-proxy 网络、api 兼容预加载与启动 patch、mcp 3.47+ 启动 patch、数据卷） | **要调整部署只改这个文件** |
+| `scripts/api-compat-preload.js` | **API 兼容预加载层唯一源码**（`fc-compat` 扩展）：通过 `NODE_OPTIONS=--require` 注入 API 进程，恢复 `research-proxy` 兼容路由、`/v2/search` 的 `categories` 处理及 PDF OCR 兜底包装 | 手改源码后跑 `scripts/sync-api-compat.py --write` 嵌入 portainer compose |
+| `scripts/sync-api-compat.py` | 确定性打包脚本：将 `scripts/api-compat-preload.js` 做 gzip(`mtime=0`)+base64 后写入/校验 `docker-compose.portainer.yaml` 的 `# BEGIN FC-COMPAT-PRELOAD` 块 | 按需维护，`--check` 必须通过 |
 | `research-proxy/` | research 上游 shim 源码（FastAPI）：桥接 papers-service（/papers/*）+ reach-mcp（/reach/read_url，mcpo）+ GitHub API，让 cloud-only 的 research papers / similar / read / code search 端点自托管可用。镜像由本分支的 `research-proxy-image` workflow 构建到 ghcr 并把 digest 钉回 compose | 手改源码，推送后自动出图+钉版 |
 | `papers-service/` | paper-search-mcp 的替代（FastAPI，端口 3200）：research-proxy 的 /papers/* 上游。检索直连公开学术 API（镜像构建时打进 [paper-search](https://github.com/xyonium/paper-search) 仓库 tool.py 的全部直连适配器，含 scholar 三级链），read 轻量直连，读不了 404 由 shim 落 reach-mcp。镜像由 `papers-service-image` workflow 构建+钉版 | 手改源码，推送后自动出图+钉版；tool.py 升级后手动 workflow_dispatch |
-| `pdf-ocr/` | PDF OCR 适配器源码（FastAPI）：实现 RunPod MU serverless 契约，转发到自托管 MinerU，让扫描件/图片型 PDF 走自己的 GPU。镜像由 `pdf-ocr-image` workflow 构建+钉版 | 手改源码，推送后自动出图+钉版 |
+| `pdf-ocr/` | PDF OCR 适配器源码（FastAPI）：实现 RunPod MU serverless 契约（`POST /runpod/v2/{pod_id}/runsync`），转发到自托管 MinerU，让扫描件/图片型 PDF 走自己的 GPU。镜像由 `pdf-ocr-image` workflow 构建+钉版 | 手改源码，推送后自动出图+钉版 |
+
+### firecrawl-mcp 速览（3.47+ 适配）
+
+- `docker-compose.portainer.yaml` 的 `firecrawl-mcp.command` 在启动时将 `/app` 拷到 `/tmp/app-root` 对 `dist` 打补丁后再 `exec node /tmp/app-root/dist/index.js`（2026-12-28 已从 3.37.0 适配至 **3.47+**；`WARN patch drift` 仅告警不崩溃）。
+- 环境变量 `FIRECRAWL_MCP_LIBRARY_SKILLS: "false"`（关闭 `firecrawl_save_skill` / library skills 指引），补丁同时禁用所有 cloud-only 工具：`find_tools`、`alexandria_library_*`、`save_skill`、`monitor`、`usage`（credit_usage）、`agent` / `agent_status`、`interact` / `interact_stop`、`job` / `batch`（`registerJobRunTools` + `jobToolsAvailable=false`）、`enrich` / `jobs` / `shopping` / `vault` / `creator-alerts`、`research_lookup_protein`（research-proxy 未实现 proteins 端点）。
+- `gov_search` 绕过 `client.http` 的 origin pinning（3.47+ 新锚点 `const search = (qs) => client.http.get(...)`，保留 3.37.0 括号平衡扫描 fallback），改用纯 `fetch` 直连 `FIRECRAWL_GOV_BASE_URL`（或默认云端免费档）。
+- 启动补丁用 `replaceAll` 向 active search schema 注入 SearXNG `!bang` 引导，清空 12 个 cloud-only 插值常量并清理 3.47 profile/tool 描述残余。
+- **实际 `tools/list` 暴露 12 个核心工具**：`firecrawl_scrape`、`firecrawl_map`、`firecrawl_search`、`firecrawl_crawl`、`firecrawl_check_crawl_status`、`firecrawl_parse`、`firecrawl_research_search_papers`、`firecrawl_research_inspect_paper`、`firecrawl_research_related_papers`、`firecrawl_research_read_paper`、`firecrawl_developer_search`、`firecrawl_gov_search`。
 
 ### research-proxy 速览
 
-- api 服务设 `RESEARCH_PROXY_URL=http://research-proxy:3100` 后才会挂载
-  `/v2/search/research/*` 与 `/v2/search/developer` 路由；MCP 的 research 工具组与
-  search 的 `developer` category 全部走它
+- **上游 `#6058` 已删除内置 `research-proxy` 路由与 `RESEARCH_PROXY_URL` 识别**。本栈仍为 api 服务配置 `RESEARCH_PROXY_URL=http://research-proxy:3100`，但现在由预加载兼容扩展 `fc-compat`（[`scripts/api-compat-preload.js`](scripts/api-compat-preload.js)）读取该变量，并在 `routers.v2` 上挂回：
+  - `/v2/search/research/papers`、`/v2/search/research/papers/:id/similar`、`/v2/search/research/papers/:id`、`/v2/search/research/github`（非 legacy，透传上游响应）
+  - `/v2/research/papers`、`/v2/research/papers/:id/similar`、`/v2/research/papers/:id`、`/v2/research/github`（legacy 别名，2xx JSON 额外追加 `snake_case` 兼容字段）
+  - `/v2/search/developer`、`/v2/developer/search`、`/v2/developer`（`GET` / `POST`，映射至 `/v2/code/search`）
+- `/v2/search` 的 `categories` 兼容：`developer` 由 `search.plan` hook 调 `research-proxy` `/v2/code/search` 映射结果；`research` 走上游原生 14 个学术站点过滤；`pdf` 走 `filetype:pdf`；`gov` 返回空集（`sources: []`、`routedResults: []`）；`github` 仍被拒绝并提示已移除。
+- **鉴权顺序提示**：extension `routes` 挂载在 core auth 中间件之前；当前部署为 `ENV=local`/openAuth 可接受，**若未来启用 API 鉴权，需注意这些兼容路由会绕过 core auth**。
 - 需在项目 env 配：`GITHUB_TOKENS`（逗号分隔多 token 轮询，code search
   10 req/min/token）、`SEMANTIC_SCHOLAR_API_KEY`（可选但强烈建议，否则 S2 易 429）
 - `/papers/*` 上游走本栈 papers-service（`PAPERS_BASE_URL` 默认
@@ -55,10 +70,9 @@
 
 ### pdf-ocr 速览
 
-- firecrawl 的扫描件 OCR 只会说 RunPod MU 契约且 URL 硬编码 `api.runpod.ai/v2/`；
-  api 启动 sed 把它改指 `http://pdf-ocr:3200/runpod/v2/`，本服务适配到 MinerU `/file_parse`
-- 只在"需要 OCR"时被调用（扫描件/图片型 PDF，<19MB）；文本型 PDF 走容器内 Rust 提取，不经过它
-- 适配器任何失败都返回 502 → firecrawl 自动降级容器内 pdf-parse，行为安全
+- **上游 `#5300` 已删除内置 RunPod OCR 引擎（`runpodMU.js`）**；旧版“api 启动 sed 改 `runpodMU.js`”已废弃。
+- 现由预加载兼容模块 [`scripts/api-compat-preload.js`](scripts/api-compat-preload.js) 在 `process.start` 角色门控（`api` / `queue-worker` / `nuq-worker` / `nuq-fdb-worker`）下包装 `dist/src/scraper/scrapeURL/engines/pdf/pdfParse.js` 的 `scrapePDFWithParsePDF`，调用 `POST ${PDF_OCR_URL}/${RUNPOD_MU_POD_ID}/runsync`（compose 默认 `PDF_OCR_URL=http://pdf-ocr:3200/runpod/v2`），由本服务适配到 MinerU `/file_parse`。
+- 行为边界：文本型 PDF 走原生 Rust 提取，不触发 OCR；`fast` 模式跳过 OCR 并交回原 `pdfParse`（仍抛 `PDFOCRRequiredError`）；仅处理 `0 < size <= PDF_OCR_MAX_BYTES`（默认 19 MiB）的文件；HTTP 错误、超时（`PDF_OCR_TIMEOUT_MS`，默认 120s，且受 `scrapeTimeout` 收紧）、非 `COMPLETED` 或空 markdown 一律回退 `pdf-parse`（但 `meta.abort` 外部取消直接抛错不回退）；不做图片 OCR、无旧 GCS 缓存；临时文件由外层清理，wrapper 不删除。
 - 细节见 `pdf-ocr/README.md`
 
 ## 环境变量：超越上游文档的实战理解
@@ -69,21 +83,22 @@
 |---|---|
 | `PARSE_UPLOAD_REF_SECRET` | 两阶段 parse 上传（`/v2/parse/upload-url` → PUT → `/v2/parse?uploadRef=`）的 HMAC 签名密钥。**不配则 upload-url 报错，但 multipart 直传 `/v2/parse` 不需要它**。本栈 api 容器 `ENV=local`（上游 compose 默认值），解锁了内存 storage driver，无需 GCS；签名 ref 结构为 `base64(json).hmac`，含 50MB 上限与过期时间。已实测全流程可用 |
 | `PDF_RUST_EXTRACT_ENABLE` | 上游默认**不开**（stringbool）。本栈默认 `true`：用镜像内的 firecrawl-rs 原生 Rust 提取文本型 PDF，质量优于 pdf-parse 兜底 |
-| `RUNPOD_MU_API_KEY` / `RUNPOD_MU_POD_ID` | **只需非空占位值**（默认 `local`）。真正生效的是 api 启动命令里的 sed：把 dist 里硬编码的 `https://api.runpod.ai/v2/` 改指本栈 pdf-ocr；Bearer 被适配器直接忽略 |
+| `PDF_OCR_URL` | **由兼容预加载层读取**（上游 `#5300` 已删内置 RunPod OCR）。compose 默认 `http://pdf-ocr:3200/runpod/v2`；若置空/不设则跳过 OCR 直走 `pdf-parse` |
+| `PDF_OCR_MAX_BYTES` | 可选（兼容预加载层读取，默认 `19922944` 即 19 MiB）。超过该大小或为空文件时跳过 OCR 回退 `pdf-parse` |
+| `PDF_OCR_TIMEOUT_MS` | 可选（兼容预加载层读取，默认 `120000` 即 120s）。实际超时取 `min(PDF_OCR_TIMEOUT_MS, meta.abort.scrapeTimeout())` |
+| `RUNPOD_MU_API_KEY` / `RUNPOD_MU_POD_ID` | **由兼容预加载层读取**（不再有启动 sed）。`RUNPOD_MU_POD_ID` 默认 `local`，拼入 `${PDF_OCR_URL}/${podId}/runsync` 路径；`RUNPOD_MU_API_KEY` 若非空则发 `Bearer` 头（pdf-ocr 适配器忽略） |
 | `MINERU_BASE_URL` / `MINERU_BACKEND` | pdf-ocr 的上游：自托管 MinerU 地址与 backend（默认 `pipeline`）。`MINERU_BASE_URL` **无默认（必填）**——真实主机名不入库，由项目 env 注入；为空则 OCR 全 502 降级 pdf-parse，pdf-ocr 启动日志有 warning |
-| `PDF_MU_V2_*` | **别配**。上游 v2 是 fire-and-forget 影子实验，结果只进日志，且仍以 v1 配置为前提 |
+| `PDF_MU_V2_*` | **别配**。旧版上游 v2 影子实验变量，已无作用 |
 | `CLOUD_SERVICE` | **千万别在 MCP 上设 `true`**：虽能把 parse 工具切成 hosted 两阶段上传，但会连带开启 OAuth + SAFE_MODE，无凭据时 getClient 直接 Unauthorized，全部免 key 用法报废 |
-| `RESEARCH_PROXY_URL` | 不设则 api 根本不挂载 `/v2/search/research/*` 与 `/v2/search/developer` 路由（不是报错，是路由不存在） |
+| `RESEARCH_PROXY_URL` | **上游 `#6058` 已不再识别该变量**；现由 API 兼容预加载扩展（`fc-compat`）读取它（compose 配为 `http://research-proxy:3100`），挂回 `/v2/search/research/*`、`/v2/research/*`（legacy）、`/v2/search/developer`、`/v2/developer*` 以及 `/v2/search` 的 `developer` category。不设则兼容路由返回 404，`developer` category 返回空结果 |
+| `FIRECRAWL_MCP_LIBRARY_SKILLS` | 可选（MCP 3.47+ 开关）；本栈 compose 默认设为 `"false"`，关闭 `firecrawl_save_skill` 与 library skills 指引 |
 | `USE_GO_MARKDOWN_PARSER` | 上游默认**关闭**、SELF_HOST 文档完全没提。本栈默认 `true`：HTML→Markdown 走镜像内的 Go 解析器（koffi `.async` → libuv 线程池），**不占 Node 主事件循环**。不设则回落纯 JS Turndown，在 api 进程内同步跑，3 MB 级大表页实测 100% CPU 卡死数分钟，把整个 `:3002`（含 `/v2/search`）带死 |
 | `FIRECRAWL_MCP_ALLOWED_HOSTS` | mcp 服务的 FastMCP Host 白名单（DNS-rebinding 防护）。默认只放行 `localhost`/`127.0.0.1`/`[::1]`，`HOST=0.0.0.0` 属通配会被跳过。**必须填对外域名**（本栈用 `${FIRECRAWL_DOMAIN}`），否则经 traefik 的所有 MCP 调用 403 `Forbidden: Host ... is not allowed`。别图省事写 `*` |
 
 其他容易误判的事实：
 
-- **categories ≠ 专用后端**：`/v2/search` 的 `github`/`research`/`pdf` category 是纯查询改写
-  （`site:github.com` / 14 个学术站点 / `filetype:pdf`），底层仍走 SearXNG；
-  只有 `developer` category 走 research-proxy
-- **PDF 管线顺序**：firecrawl-rs（Rust，文本型 PDF 零配置）→ MU OCR（pdf-ocr→MinerU，仅扫描件）
-  → pdf-parse（纯 JS 兜底，总在）。任一级失败自动降级下一级
+- **categories 路由行为（2026-12-28 兼容层现状）**：`/v2/search` 的 `research` 走上游原生 14 个学术站点过滤，`pdf` 走 `filetype:pdf`；`developer` 由 `fc-compat` 的 `search.plan` hook 调 `research-proxy` `/v2/code/search` 映射结果（上游失败或未设时安全回空）；`gov` 在 `/v2/search` 里由兼容层返回空集（独立 `firecrawl_gov_search` 工具走云端/rotator）；`github` 会被 schema 拒绝并提示已移除
+- **PDF 管线顺序**：firecrawl-rs（Rust，文本型 PDF 零配置）→ OCR wrapper（`fc-compat` 包装 `scrapePDFWithParsePDF`，调用 `pdf-ocr`→MinerU；仅 `mode !== "fast"` 且 `≤19MB`）→ pdf-parse（纯 JS 兜底，总在）。任一级失败自动降级下一级（`meta.abort` 除外）
 - **MCP 的 parse 工具**：local 模式下 `filePath` 在 **MCP 容器**文件系统上解析，客户端本地路径必 ENOENT。
   工具描述已注入 REMOTE PARSE NOTE 引导 agent 改用 HTTP multipart `POST /v2/parse`；
   NOTE 里的端点域名由容器 env `${FIRECRAWL_DOMAIN}` 生成（2026-10 起不再硬编码）
@@ -104,12 +119,8 @@
 1. `USE_GO_MARKDOWN_PARSER=true` —— 治本。同一段 3 MB HTML 实测：Go 解析器 1.9 s 且事件循环
    全程可调度（tick 182≈194）；Turndown >4 min 仍卡 R 状态。缺 `.so` 时自动回落，不会更糟。
    **⚠ 升级后回归点**：若上游把该调用改回同步 koffi，这个开关就不再保护主线程，需重新做阻塞测试。
-2. `api` 的 `healthcheck` 自愈 —— 兜底。探 `/v0/health/readiness`（实测 2-3 ms，纯 liveness，
-   不查依赖），**连续 3 次失败且本容器此前健康过** → `pkill -KILL` 掉 api 子进程 → harness
-   gracefulShutdown 退出容器 → `restart` 策略拉起全套。marker 文件在 `command` 开头清除，
-   冷启动阶段（从未 healthy）绝不误杀。
-   实测注入 `kill -STOP`（等价假死）：t=90 s 判 unhealthy 并触发 kill，t=105 s 容器已自动重启，
-   约 2 分钟自愈，无需人工。
+2. `api` 的 `healthcheck` 自愈 —— 兜底。探 `/health/readiness`（纯 liveness，不查依赖；2026-12-28 随新版上游由 `/v0/health/readiness` 更新为 `/health/readiness`），**连续 4 次失败且本容器此前健康过** → `SIGTERM` harness（`^node (/app/)?dist/src/harness\.js`）→ 2s → `pkill -KILL -f '^node (/app/)?dist/src/'` 杀掉整棵 node 树 → 容器退出 → `restart` 策略拉起全套。marker 文件在 `command` 开头清除，冷启动阶段（从未 healthy）绝不误杀。
+   （历史：2026-11-07 事故后初版为 `/v0/health/readiness` + `^node dist/src/`，实测注入 `kill -STOP` t=90s 触发、t=105s 自动重启，约 2 分钟自愈。）
 
 **注意**：不要把 `healthcheck` 改成只"标 unhealthy"就完事——Docker 原生**不会**重启 unhealthy
 容器，必须由检查自身杀掉进程才能触发 `restart` 策略。
@@ -134,23 +145,24 @@ Filtering unhealthy or starting container container=hcprobe-...
 
 | 服务 | 探什么 | 何时动手 | 副作用/注意事项 |
 |---|---|---|---|
-| `api` | `GET /v0/health/readiness`（8s）+ 扫 worker 端口 3006–3012（每个 2s，**只要有一个应答就算过**） | 连续 **4** 次失败且曾健康过 | `SIGTERM` harness → 2s → `pkill -KILL -f '^node dist/src/'` 杀**整棵树** |
-| `firecrawl-mcp` | `GET /health`（busybox wget，外层 `timeout 5`） | 连续 **3** 次失败且曾健康过 | `pkill` node；PID 1 是 tini（`init: true`） |
+| `api` | `GET /health/readiness`（8s）+ 扫 worker 端口 `NUQ_WORKER_START_PORT` 起的 `NUQ_WORKER_COUNT` 个端口（默认 3006–3010，上限 15 个；每个 2s，**只要有一个应答就算过**） | 连续 **4** 次失败且曾健康过 | `SIGTERM` harness（`^node (/app/)?dist/src/harness\.js`）→ 2s → `pkill -KILL -f '^node (/app/)?dist/src/'` 杀**整棵树**（新版 harness 子进程形如 `node '/app/dist/src/main.js' <role>`） |
+| `firecrawl-mcp` | `GET /health`（busybox wget，外层 `timeout 5`） | 连续 **3** 次失败且曾健康过 | `pkill -KILL -f '^node /tmp/app-root/dist/index\.js$'`；PID 1 是 tini（`init: true`） |
 | `playwright-service` | `GET /health`（node fetch，8s 超时） | 连续 **3** 个周期失败（503 **或** 超时）且曾健康过；或 `activePages` 连续 6 个周期顶满 | 状态文件 `/tmp/pw-hc.json`，用 `/proc/1/stat` 启动戳失效 |
 
-**为什么 api 要扫 worker 端口、而且只要求"有一个活着"**：`/v0/health/readiness` 是空壳
-（上游源码里就是 `TODO`），worker 卡死时它照样 200。2026-11-08 实测：冻住 1 个 nuq-worker 后
+**为什么 api 要扫 worker 端口、而且只要求"有一个活着"**：`/health/readiness`（原 `/v0/health/readiness`）是空壳
+（纯 liveness），worker 卡死时它照样 200。2026-11-08 实测：冻住 1 个 nuq-worker 后
 `:3006/health` 8 秒无响应，而 api 探针依旧 200、容器依旧 `healthy`——这种"一个 worker 卡死"
 本来是看不见的。但 5 个 nuq worker 是分摊干活的，冻 1 个还有 4 个在跑、队列 reconciler 还会
 把卡住的活重新派发，**为这个重启整个容器不划算**（会砍掉所有在途任务）。所以规则定为
-"**全都没应答才重启**"：worker 端口 3006–3012 里只要有一个回 200 就判健康。
-实测：冻 1 个 → 仍 exit 0 不重启；7 个全不通 → 第 4 次计数触发自愈。
+"**全都没应答才重启**"：扫到的 worker 端口里只要有一个回 200 就判健康。
+实测：冻 1 个 → 仍 exit 0 不重启；全部不通 → 第 4 次计数触发自愈。
 
 三条共同的坑（都踩过）：
 
 1. **只杀 `index.js` 不够**（api）：上游 harness 在生产模式（`IS_DEV=false`）的 `terminateProcess`
    只发 SIGTERM、**没有 SIGKILL 兜底**，任一 worker 不响应，容器就永远退不出——自愈反而制造
-   了"既不响应也不重启"的死锁。所以必须杀 `node dist/src/` 全树。
+   了"既不响应也不重启"的死锁。且新版 harness 子进程带绝对路径（`node '/app/dist/src/main.js' <role>`），
+   所以正则必须是 `^node (/app/)?dist/src/` 杀全树。
 2. **不能用空文件驱动计数**：`n=$(( $(cat 空文件 || echo 0) + 1 ))` 在 dash 下得到 1 而不是报错，
    计数永远卡住（实测 `dash 空文件 -> n=1`）。满盘（ENOSPC）正好是这个形态，自愈会静默失效。
    改成两步 `${n:-0}`，并 `|| n=<阈值>`：写不进就直接放行杀。
@@ -231,7 +243,7 @@ compose 用本分支的 `docker-compose.yaml`（预合并单文件）；变量�
 同步逻辑：
 
 1. 拉取上游最新 compose → `docker-compose.upstream.yaml`
-2. 与本分支的 override 合并（`docker compose config --no-interpolate`，保留 `${VAR}` 模板）
+2. 与本分支的 override 合并（`docker compose config --no-interpolate`，保留 `${VAR}` 模板；2026-12-28 本次升级使用 compose v5.8.1 重新生成并钉到最新 4 个上游 digest）
 3. **镜像 digest 钉版**：4 个 firecrawl 系上游镜像（`firecrawl` / `playwright-service` /
    `nuq-postgres` / `firecrawl-mcp-server`）按 ghcr 原名解析 digest，纯字面替换写回
    `${JCR_REGISTRY:-…}${JCR_REGISTRY:+…}/...` 模板行（`...@sha256:...`）。`workflow_dispatch` 的 `pin_mode`

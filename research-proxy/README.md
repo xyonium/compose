@@ -1,8 +1,27 @@
 # research-proxy — firecrawl research 上游 shim
 
-实现 firecrawl 的 research-upstream 协议（`controllers/v2/research-proxy.ts`），让自托管
-stack 获得 cloud-only 的 research / developer 端点。firecrawl 对上游响应**零校验直通**，
-本服务就是按上游契约 + MCP 消费端（firecrawl-mcp `research.ts`）字段形状写的。
+实现 firecrawl 的 research-upstream 协议，让自托管 stack 获得 cloud-only 的
+research / developer 端点。上游 firecrawl `#6058` 已删除内置的
+`controllers/v2/research-proxy.ts` 与 `RESEARCH_PROXY_URL` 路由识别；本栈改由 API
+兼容预加载层 [`scripts/api-compat-preload.js`](../scripts/api-compat-preload.js)
+（`fc-compat` 扩展）读取 `RESEARCH_PROXY_URL` 并在 `routers.v2` 上重新挂载兼容路径，
+然后零校验透传本服务状态码与 JSON（本服务字段形状对齐原上游契约及 firecrawl-mcp
+消费端）。
+
+### API 兼容层挂载路径（自托管路由）
+
+| 入口路径（API） | 上游路径（本服务） | 说明 |
+|---|---|---|
+| `GET /v2/search/research/papers`、`.../papers/:id/similar`、`.../papers/:id`、`.../github` | 同后缀 `/v2/research/*` | 主路径，非 legacy，原样透传 |
+| `GET /v2/research/papers`、`.../papers/:id/similar`、`.../papers/:id`、`.../github` | 同路径 | legacy 别名，2xx JSON 额外追加 `snake_case` 兼容字段（`paper_id` / `primary_id` / `created_date` / `pool_size` / `readme_url` / `content_md` 等） |
+| `GET`/`POST /v2/search/developer`、`/v2/developer/search`、`/v2/developer` | `GET /v2/code/search` | developer 检索别名 |
+| `POST /v2/search` 的 `categories` | `GET /v2/code/search`（仅 `developer`） | `developer` 映射为 `routedResults`；`research` 走上游原生 14 站过滤；`pdf` 走 `filetype:pdf`；`gov` 返回空集；`github` 拒绝并提示已移除 |
+
+> **鉴权与参数提示**：
+> - `fc-compat` 的 extension routes 注册在 core auth 之前；当前 `ENV=local`/openAuth 可接受，未来启用 API 鉴权时需注意。
+> - **未实现 protein 端点**：本服务不提供 `/v2/search/research/proteins`，`firecrawl-mcp` 启动 patch 已禁用 `firecrawl_research_lookup_protein`。
+> - **`offset` / `includeText`**：本服务现阶段未支持/忽略；且 `fc-compat` 入口使用 Zod `strictObject` 校验，调用方若传入未在 schema 声明的字段会被 API 侧直接返回 `400 Invalid query parameters`。
+> - **`sort`**：`fc-compat` 允许并转发给 `/v2/research/papers`，但本服务 `search_papers` 签名暂未消费该参数（FastAPI 忽略）。
 
 ## 端点 → 后端
 
