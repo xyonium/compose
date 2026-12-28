@@ -117,7 +117,15 @@ async def inspect_or_read(
         return JSONResponse(await papers.read_paper(paper_id, query, max(1, min(k, 50))))
     meta = await papers.inspect_paper(paper_id)
     if meta is None:
-        return JSONResponse({"detail": f"paper not found: {paper_id}"}, status_code=404)
+        return JSONResponse(
+            {
+                "success": False,
+                "code": "NOT_FOUND",
+                "error": "paper metadata not found",
+                "detail": f"paper not found: {paper_id}",
+            },
+            status_code=404,
+        )
     return JSONResponse({"success": True, "paper": meta})
 
 

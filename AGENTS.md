@@ -117,6 +117,7 @@ paper-search main  push tool.py
 
 - **API 兼容预加载**：
   - `python3 scripts/sync-api-compat.py --check`（必须返回 `OK` / 退出码 0）
+  - `python3 scripts/sync-api-compat.py --compose docker-compose.yaml --check`（校验 merged 产物一致）
   - `node --test scripts/tests/test_api_compat.js`（单测）
   - `FC_COMPAT_APP_ROOT=<extracted-app-root> node --test scripts/tests/test_api_compat.js`（使用本地解压的 Firecrawl API runtime 跑全套集成测试）
 - **papers-service**：

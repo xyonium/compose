@@ -439,6 +439,8 @@ function collectForwardedRequestHeaders(req) {
       headers[name] = value;
     }
   }
+  // Currently fc-compat routes mount before core auth, so req.auth is only
+  // populated if explicit auth middleware is added ahead of these routes.
   if (req.auth && req.auth.team_id) {
     headers["firecrawl-team-id"] = String(req.auth.team_id);
   }
@@ -483,12 +485,18 @@ function createResearchSchemas(z) {
     .strictObject({
       query: z.string().min(1).optional(),
       k: kSchema(50),
+      offset: z.coerce.number().int().nonnegative().optional(),
       ...commonQuery,
     })
-    .refine((value) => value.query !== undefined || value.k === undefined, {
-      message: "k is only valid when query is present",
-      path: ["k"],
-    });
+    .refine(
+      (value) =>
+        value.query !== undefined ||
+        (value.k === undefined && value.offset === undefined),
+      {
+        message: "k and offset are only valid when query is present",
+        path: ["k"],
+      },
+    );
 
   const similarPapersSchema = z.strictObject({
     intent: z.string().min(1),
@@ -574,10 +582,10 @@ function createResearchProxyHandler(schema, queryKeys, endpointConfig, options =
         ? endpointConfig.timeoutMs(params, req)
         : endpointConfig.timeoutMs;
 
-    const url = new URL(base + upstreamPath);
-    appendQuery(url, params, queryKeys);
-
     try {
+      const url = new URL(base + upstreamPath);
+      appendQuery(url, params, queryKeys);
+
       const upstream = await fetchFn(url, {
         method: "GET",
         headers: collectForwardedRequestHeaders(req),
@@ -665,7 +673,7 @@ function registerCompatRoutes(routers, options = {}) {
       `${prefix}/papers/:id`,
       createResearchProxyHandler(
         schemas.paperSchema,
-        ["query", "k"],
+        ["query", "k", "offset"],
         {
           upstreamPath: (_params, req) =>
             `/v2/research/papers/${encodeURIComponent(req.params.id)}`,
@@ -797,18 +805,18 @@ async function handleSearchPlan(plan, info, options = {}) {
         ? Math.min(DEVELOPER_SEARCH_TIMEOUT_MS, Math.floor(requestedTimeout))
         : DEVELOPER_SEARCH_TIMEOUT_MS;
 
-    const url = new URL(base + "/v2/code/search");
-    url.searchParams.append("query", String(plan?.query ?? ""));
-    if (plan?.limit !== undefined && plan?.limit !== null) {
-      url.searchParams.append("k", String(plan.limit));
-    }
-
     const headers = {
       "firecrawl-team-id": String(info?.ctx?.teamId ?? ""),
       "firecrawl-zero-data-retention": String(Boolean(info?.ctx?.zeroDataRetention)),
     };
 
     try {
+      const url = new URL(base + "/v2/code/search");
+      url.searchParams.append("query", String(plan?.query ?? ""));
+      if (plan?.limit !== undefined && plan?.limit !== null) {
+        url.searchParams.append("k", String(plan.limit));
+      }
+
       const upstream = await fetchFn(url, {
         method: "GET",
         headers,

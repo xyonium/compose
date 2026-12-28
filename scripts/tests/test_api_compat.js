@@ -583,9 +583,9 @@ integrationDescribe("integration: research & developer routes + Express 5 + Zod"
     const insp = await fetch(`${apiServer.url}/v2/search/research/papers/${doi}`);
     assert.equal(insp.status, 200);
 
-    // read (with query + k)
+    // read (with query + k + offset)
     const read = await fetch(
-      `${apiServer.url}/v2/search/research/papers/${doi}?query=method&k=4`,
+      `${apiServer.url}/v2/search/research/papers/${doi}?query=method&k=4&offset=0`,
     );
     assert.equal(read.status, 200);
 
@@ -600,7 +600,7 @@ integrationDescribe("integration: research & developer routes + Express 5 + Zod"
       `/v2/research/papers/${doi}/similar?intent=scaling&mode=citers&k=3&rerank=true&anchor=a1&anchor=a2`,
     );
     assert.equal(seenUrls[1], `/v2/research/papers/${doi}`);
-    assert.equal(seenUrls[2], `/v2/research/papers/${doi}?query=method&k=4`);
+    assert.equal(seenUrls[2], `/v2/research/papers/${doi}?query=method&k=4&offset=0`);
     assert.equal(seenUrls[3], "/v2/research/github?query=firecrawl&k=7");
   });
 
@@ -684,6 +684,8 @@ integrationDescribe("integration: research & developer routes + Express 5 + Zod"
       "/v2/search/research/papers?query=ok&k=abc",
       "/v2/search/research/papers?query=ok&unknown=1",
       "/v2/search/research/papers/id1?k=5", // k without query on inspect
+      "/v2/search/research/papers/id1?offset=0", // offset without query on inspect
+      "/v2/search/research/papers/id1?query=ok&offset=-1", // negative offset
       "/v2/search/research/papers/id1/similar", // missing intent
       "/v2/search/developer", // missing query
       "/v2/search/developer?query=ok&k=101",
@@ -726,6 +728,13 @@ integrationDescribe("integration: research & developer routes + Express 5 + Zod"
     process.env.RESEARCH_PROXY_URL = deadUrl;
     const r502 = await fetch(`${apiServer.url}/v2/search/research/papers?query=abc`);
     assert.equal(r502.status, 502);
+
+    // 502 on invalid/unsupported RESEARCH_PROXY_URL (must not throw 500)
+    for (const badUrl of ["research-proxy:3100", "://bad-url"]) {
+      process.env.RESEARCH_PROXY_URL = badUrl;
+      const rBadUrl = await fetch(`${apiServer.url}/v2/search/research/papers?query=abc`);
+      assert.equal(rBadUrl.status, 502, `expected 502 for RESEARCH_PROXY_URL=${badUrl}`);
+    }
 
     // 404 when RESEARCH_PROXY_URL unset
     delete process.env.RESEARCH_PROXY_URL;
@@ -962,6 +971,29 @@ integrationDescribe("integration: service wrapper, categories schema & search.pl
     assert.deepEqual(devFailPlan.sources, []);
     assert.deepEqual(devFailState.routedResults, []);
     assert.equal(devFailState.indexResultsCount, 0);
+
+    // Developer malformed/unsupported RESEARCH_PROXY_URL -> safe empty array (no throw/500)
+    const savedUrlForDev = process.env.RESEARCH_PROXY_URL;
+    try {
+      for (const badUrl of ["research-proxy:3100", "://bad-url"]) {
+        process.env.RESEARCH_PROXY_URL = badUrl;
+        const devBadUrlState = {};
+        const devBadUrlPlan = await planHookMod.applySearchPlanHook(
+          { query: "x", limit: 3, sources: [{ type: "web" }] },
+          {
+            ctx: { teamId: "local" },
+            body: { categories: [{ type: "developer" }] },
+            state: devBadUrlState,
+            logger: makeLogger(),
+          },
+        );
+        assert.deepEqual(devBadUrlPlan.sources, [], `sources for ${badUrl}`);
+        assert.deepEqual(devBadUrlState.routedResults, [], `routedResults for ${badUrl}`);
+        assert.equal(devBadUrlState.indexResultsCount, 0, `count for ${badUrl}`);
+      }
+    } finally {
+      process.env.RESEARCH_PROXY_URL = savedUrlForDev;
+    }
 
     // Gov -> empty routedResults
     const govState = {};
