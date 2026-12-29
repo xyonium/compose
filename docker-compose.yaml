@@ -1037,7 +1037,7 @@ services:
       PAPERS_BASE_URL: ${PAPERS_BASE_URL:-http://papers-service:3200}
       REACH_BASE_URL: ${REACH_BASE_URL:-http://mcpo:8000}
       SEMANTIC_SCHOLAR_API_KEY: ${SEMANTIC_SCHOLAR_API_KEY:-}
-    image: ${JCR_REGISTRY:-ghcr.io}${JCR_REGISTRY:+/ghcr}/xyonium/firecrawl-research-proxy@sha256:9aee3b53b659f4a6a18fb20293270fdcc13419f9004e1afc6cf8148a6489c2fe
+    image: ${JCR_REGISTRY:-ghcr.io}${JCR_REGISTRY:+/ghcr}/xyonium/firecrawl-research-proxy@sha256:7cfd78946c7470b72448e819de2d9bf527b061f19f3efd9c6ff84445f6dbef4f
     networks:
       backend: null
       reverse-proxy: null
