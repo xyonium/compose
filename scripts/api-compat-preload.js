@@ -65,6 +65,12 @@ const LEGACY_SNAKE_CASE_ALIASES = Object.freeze({
 const GITHUB_CATEGORY_REMOVED =
   "The 'github' search category was removed. To search GitHub issues, pull requests and READMEs, send the 'developer' category on its own (it can't be combined with other categories), or call GET or POST /v2/search/developer (https://docs.firecrawl.dev/features/developer). To keep web results from github.com, use includeDomains: [\"github.com\"].";
 
+// The self-hosted v2.11.989 API rejects `maxAge` on POST /v2/scrape. The
+// official 3.47 MCP already strips it after a 400 on self-hosted deployments;
+// old clients (e.g. DSH dsh-web-firecrawl 0.1.1) still send it, so ignore it
+// here instead of turning every scrape into a 400.
+const LEGACY_SCRAPE_OPTION_KEYS = Object.freeze(["maxAge"]);
+
 const SERVICE_WRAP_FLAG = Symbol.for("fc-compat.service-wrapped");
 const OCR_WRAP_FLAG = Symbol.for("fc-compat.ocr-wrapped");
 
@@ -95,6 +101,29 @@ function positiveIntEnv(name, fallback) {
 
 function trimTrailingSlashes(url) {
   return String(url || "").trim().replace(/\/+$/, "");
+}
+
+function stripLegacyScrapeFields(req, res, next) {
+  try {
+    if (
+      req &&
+      req.method === "POST" &&
+      req.body &&
+      typeof req.body === "object" &&
+      !Array.isArray(req.body)
+    ) {
+      for (const key of LEGACY_SCRAPE_OPTION_KEYS) {
+        if (Object.prototype.hasOwnProperty.call(req.body, key)) {
+          delete req.body[key];
+        }
+      }
+    }
+  } catch {
+    // Never let compatibility cleanup turn a scrape into a middleware error.
+  }
+  if (typeof next === "function") {
+    next();
+  }
 }
 
 function isAbortErrorOrAborted(abortManager) {
@@ -398,6 +427,11 @@ function installOcrWrapper(options = {}) {
       pdfParseMod.scrapePDFWithParsePDF,
       { appRoot, fetchImpl: options.fetchImpl },
     );
+    console.log(
+      `[fc-compat] OCR wrapper installed (PDF_OCR_URL ${
+        trimTrailingSlashes(process.env.PDF_OCR_URL) ? "configured" : "unset"
+      })`,
+    );
     return true;
   } catch (err) {
     console.error("[fc-compat] failed to install OCR wrapper:", err);
@@ -645,6 +679,10 @@ function registerCompatRoutes(routers, options = {}) {
   const z = options.z || resolveFromApp("zod", options.appRoot).z;
   const schemas = createResearchSchemas(z);
   const fetchImpl = options.fetchImpl;
+
+  // Mount before the core router (the contributed router runs before it) so
+  // legacy body fields are removed before the strict v2 schema sees them.
+  v2.use("/scrape", stripLegacyScrapeFields);
 
   const mountResearchGroup = (prefix, legacy) => {
     const opts = { legacy, fetchImpl };
@@ -970,6 +1008,8 @@ module.exports = {
   LEGACY_SNAKE_CASE_ALIASES,
   GITHUB_CATEGORY_REMOVED,
   getAppRoot,
+  LEGACY_SCRAPE_OPTION_KEYS,
+  stripLegacyScrapeFields,
   addLegacySnakeCaseAliases,
   createResearchSchemas,
   createCategoriesSchema,

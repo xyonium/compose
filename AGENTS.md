@@ -75,6 +75,7 @@ paper-search main  push tool.py
   - `routes` 挂在 `routers.v2`：`/v2/search/research/*`、`/v2/research/*`（legacy，2xx JSON 追加 `snake_case` 别名）、`/v2/search/developer`、`/v2/developer/search`、`/v2/developer`（GET/POST → `/v2/code/search`）；`/similar` 必须注册在 `/:id` 之前。**注意**：extension routes 注册在 core auth 之前，当前 `ENV=local`/openAuth 可接受，未来启用鉴权时需评估。
   - `request.search.categories`：接受 `pdf` / `research`（原生 14 站过滤）/ `developer` / `gov`；拒绝 `github`（提示 `CATEGORY_REMOVED`）及 `developer`/`gov` 与其他 category 混用。
   - `hooks["search.plan"]`：`developer` 调 `${RESEARCH_PROXY_URL}/v2/code/search` 映射为 `routedResults`（失败/未设安全回空）；`gov` 清空为 `sources: []`、`routedResults: []`；`research`/`pdf` 原样放行。
+  - 旧版客户端兼容：在扩展路由上对 `POST /v2/scrape` 剥离已不被新自托管 API 接受的 `maxAge`（官方 MCP 3.47 也在 400 后做同样回退），否则旧版 web-fetch 客户端会整体 400。
   - `hooks["process.start"]` 角色门控：仅 `api`、`queue-worker`、`nuq-worker`、`nuq-fdb-worker` 安装 OCR wrapper。
 - **OCR wrapper 行为与边界**：包装 `dist/src/scraper/scrapeURL/engines/pdf/pdfParse.js` 的 `scrapePDFWithParsePDF`（通过 `pdf/index.js` 重导出可见且幂等）：
   - 文本 PDF 走 Rust 不触发 OCR；`PDF_OCR_URL` 未设或 `mode === "fast"` 时直调原 `pdfParse`（`fast` 仍抛 `PDFOCRRequiredError`）。

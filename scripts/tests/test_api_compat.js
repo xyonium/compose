@@ -183,6 +183,29 @@ describe("unit: helpers (no runtime required)", () => {
     assert.equal(compat.ensurePdfFilename("."), "document.pdf");
   });
 
+  test("stripLegacyScrapeFields removes maxAge from POST scrape bodies only", () => {
+    const req = {
+      method: "POST",
+      body: {
+        url: "https://example.com",
+        formats: ["markdown"],
+        maxAge: 172800000,
+      },
+    };
+    let nextCalled = false;
+    compat.stripLegacyScrapeFields(req, {}, () => {
+      nextCalled = true;
+    });
+    assert.equal(req.body.maxAge, undefined);
+    assert.equal(req.body.url, "https://example.com");
+    assert.deepEqual(req.body.formats, ["markdown"]);
+    assert.equal(nextCalled, true);
+
+    const getReq = { method: "GET", body: { maxAge: 1 } };
+    compat.stripLegacyScrapeFields(getReq, {}, () => {});
+    assert.equal(getReq.body.maxAge, 1);
+  });
+
   test("worker thread exits cleanly without installing service wrapper", async () => {
     const result = await new Promise((resolve, reject) => {
       const worker = new Worker(

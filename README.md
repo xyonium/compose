@@ -36,6 +36,7 @@
   - `/v2/research/papers`、`/v2/research/papers/:id/similar`、`/v2/research/papers/:id`、`/v2/research/github`（legacy 别名，2xx JSON 额外追加 `snake_case` 兼容字段）
   - `/v2/search/developer`、`/v2/developer/search`、`/v2/developer`（`GET` / `POST`，映射至 `/v2/code/search`）
 - `/v2/search` 的 `categories` 兼容：`developer` 由 `search.plan` hook 调 `research-proxy` `/v2/code/search` 映射结果；`research` 走上游原生 14 个学术站点过滤；`pdf` 走 `filetype:pdf`；`gov` 返回空集（`sources: []`、`routedResults: []`）；`github` 仍被拒绝并提示已移除。
+- 旧客户端 body 兼容：`POST /v2/scrape` 会剥离自托管新版已不接受的 `maxAge`（官方 MCP 3.47 也在 400 后做同样回退；这里仅忽略旧字段，不恢复缓存语义），避免 `dsh-web-firecrawl` 等旧客户端整个 scrape 400。
 - **鉴权顺序提示**：extension `routes` 挂载在 core auth 中间件之前；当前部署为 `ENV=local`/openAuth 可接受，**若未来启用 API 鉴权，需注意这些兼容路由会绕过 core auth**。
 - 需在项目 env 配：`GITHUB_TOKENS`（逗号分隔多 token 轮询，code search
   10 req/min/token）、`SEMANTIC_SCHOLAR_API_KEY`（可选但强烈建议，否则 S2 易 429）
