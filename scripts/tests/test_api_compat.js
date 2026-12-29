@@ -81,9 +81,9 @@ function startMockServer(handler) {
   });
 }
 
-function makeTempPdf(content = "%PDF-1.4\n%mock pdf\n") {
+function makeTempPdf(content = "%PDF-1.4\n%mock pdf\n", filename = "sample.pdf") {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "fc-compat-test-"));
-  const filePath = path.join(dir, "sample.pdf");
+  const filePath = path.join(dir, filename);
   fs.writeFileSync(filePath, content);
   return {
     dir,
@@ -166,6 +166,21 @@ describe("unit: helpers (no runtime required)", () => {
     assert.equal(out.results[0].content_md, "# hi");
     assert.equal(out.results[0].untouchedKey, "keep");
     assert.equal(input.pool_size, undefined);
+  });
+
+  test("ensurePdfFilename appends .pdf for extensionless temp files without doubling", () => {
+    assert.equal(
+      compat.ensurePdfFilename("/tmp/tempFile-test--01234567-89ab-cdef"),
+      "tempFile-test--01234567-89ab-cdef.pdf",
+    );
+    assert.equal(compat.ensurePdfFilename("/tmp/sample.pdf"), "sample.pdf");
+    assert.equal(compat.ensurePdfFilename("/tmp/SAMPLE.PDF"), "SAMPLE.PDF");
+    assert.equal(compat.ensurePdfFilename("/tmp/report.pdf.tmp"), "report.pdf.tmp.pdf");
+    assert.equal(compat.ensurePdfFilename(""), "document.pdf");
+    assert.equal(compat.ensurePdfFilename("   "), "document.pdf");
+    assert.equal(compat.ensurePdfFilename(undefined), "document.pdf");
+    assert.equal(compat.ensurePdfFilename("/"), "document.pdf");
+    assert.equal(compat.ensurePdfFilename("."), "document.pdf");
   });
 
   test("worker thread exits cleanly without installing service wrapper", async () => {
@@ -290,6 +305,52 @@ integrationDescribe("integration: OCR wrapper", () => {
         Buffer.from(seen.body.input.file_content, "base64").toString("utf8"),
         "%PDF-1.4\nhelloocr\n",
       );
+    } finally {
+      pdf.cleanup();
+    }
+  });
+
+  test("OCR appends .pdf suffix when temp file has no extension (upstream downloadFile)", async () => {
+    let seen;
+    ocrHandler = (req, res) => {
+      const chunks = [];
+      req.on("data", (c) => chunks.push(c));
+      req.on("end", () => {
+        seen = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            id: "job-noext",
+            status: "COMPLETED",
+            output: { markdown: "# Extensionless OK" },
+          }),
+        );
+      });
+    };
+
+    const tempName = "tempFile-test--01234567-89ab-cdef-0123-456789abcdef";
+    const pdf = makeTempPdf("%PDF-1.4\nnoext\n", tempName);
+    try {
+      const wrapped = compat.wrapScrapePDFWithParsePDF(
+        async () => {
+          throw new Error("should not fall back");
+        },
+        { appRoot: APP_ROOT },
+      );
+
+      const res = await wrapped(
+        {
+          id: "scrape-noext",
+          options: { parsers: ["pdf"] },
+          logger: makeLogger(),
+          abort: makeAbort({ scrapeTimeout: 10_000 }),
+        },
+        pdf.filePath,
+      );
+      assert.equal(res.markdown, "# Extensionless OK");
+      assert.equal(seen.input.filename, `${tempName}.pdf`);
+      assert.match(seen.input.filename, /\.pdf$/i);
+      assert.doesNotMatch(seen.input.filename, /\.pdf\.pdf$/i);
     } finally {
       pdf.cleanup();
     }

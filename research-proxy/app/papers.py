@@ -71,6 +71,64 @@ def client() -> httpx.AsyncClient:
 # --- mapping ----------------------------------------------------------------
 
 
+def _normalize_authors(raw: Any) -> list[str] | None:
+    """Normalize author payloads (str / list[str] / list[dict]) to list[str] | None.
+
+    firecrawl-mcp 3.47+ fmtAuthors() accepts string or string[] and calls
+    .trim() on each list element; dict entries like {"name": ...} crash it.
+    """
+    if not raw:
+        return None
+    if isinstance(raw, str):
+        sep = ";" if ";" in raw else ","
+        items: list[Any] = raw.split(sep)
+    elif isinstance(raw, list):
+        items = raw
+    elif isinstance(raw, dict):
+        items = [raw]
+    else:
+        return None
+    names: list[str] = []
+    for item in items:
+        if isinstance(item, str):
+            s = item.strip()
+            if s:
+                names.append(s)
+        elif isinstance(item, dict):
+            name = item.get("name")
+            if isinstance(name, str) and name.strip():
+                names.append(name.strip())
+            else:
+                full = " ".join(
+                    str(item.get(k) or "").strip()
+                    for k in ("given", "family")
+                ).strip()
+                if full:
+                    names.append(full)
+    return names or None
+
+
+def _authors_text(raw: Any) -> str:
+    """Flatten str / list[str] / list[dict] / dict author fields for substring matching."""
+    if not raw:
+        return ""
+    if isinstance(raw, str):
+        return raw
+    if isinstance(raw, dict):
+        return " ".join(_normalize_authors([raw]) or [])
+    if isinstance(raw, list):
+        parts: list[str] = []
+        for item in raw:
+            if isinstance(item, str):
+                s = item.strip()
+                if s:
+                    parts.append(s)
+            elif isinstance(item, dict):
+                parts.extend(_normalize_authors([item]) or [])
+        return " ".join(parts)
+    return ""
+
+
 def _paperhit_from_mcp(item: dict[str, Any]) -> dict[str, Any]:
     """paper-search-mcp item -> PaperHit (MCP research.ts consumer shape)."""
     source = str(item.get("source") or "").strip() or "unknown"
@@ -102,7 +160,7 @@ def _paperhit_from_mcp(item: dict[str, Any]) -> dict[str, Any]:
         "ids": ids or None,
         "title": item.get("title") or "",
         "abstract": item.get("abstract") or "",
-        "authors": item.get("authors") or "",
+        "authors": _normalize_authors(item.get("authors")),
         "categories": cats or None,
         "createdDate": published,
         "updateDate": updated,
@@ -128,14 +186,14 @@ def _paperhit_from_s2(p: dict[str, Any]) -> dict[str, Any]:
         for k, v in ext.items()
         if v and k.lower() in ("arxiv", "doi", "pubmed", "pubmedcentral", "corpusid")
     }
-    authors = [{"name": a.get("name", "")} for a in p.get("authors") or [] if a.get("name")]
+    authors = _normalize_authors(p.get("authors"))
     return {
         "paperId": paper_id,
         "primaryId": paper_id,
         "ids": ids or None,
         "title": p.get("title") or "",
         "abstract": p.get("abstract") or "",
-        "authors": authors or None,
+        "authors": authors,
         "categories": [p["venue"]] if p.get("venue") else None,
         "createdDate": p.get("publicationDate") or (str(p["year"]) if p.get("year") else None),
         "updateDate": None,
@@ -195,10 +253,8 @@ async def search_papers(
         if date_to and (not h["createdDate"] or h["createdDate"] > date_to):
             return False
         if authors:
-            blob = h["authors"] if isinstance(h["authors"], str) else " ".join(
-                a.get("name", "") for a in h["authors"]
-            )
-            if not any(a.lower() in blob.lower() for a in authors):
+            blob = _authors_text(h.get("authors")).lower()
+            if not any(a.lower() in blob for a in authors):
                 return False
         if categories:
             blob_c = " ".join(h["categories"] or []).lower()
@@ -272,7 +328,7 @@ async def _arxiv_meta(arxiv_id: str) -> dict[str, Any] | None:
         entry = root.find("a:entry", ns)
         if entry is None or entry.find("a:title", ns) is None:
             return None
-        authors = [a.findtext("a:name", "", ns) for a in entry.findall("a:author", ns)]
+        raw_authors = [a.findtext("a:name", "", ns) for a in entry.findall("a:author", ns)]
         cats = [c.get("term", "") for c in entry.findall("a:category", ns)]
         published = (entry.findtext("a:published", "", ns) or "")[:10]
         return {
@@ -281,7 +337,7 @@ async def _arxiv_meta(arxiv_id: str) -> dict[str, Any] | None:
             "ids": {"arxiv": [base]},
             "title": re.sub(r"\s+", " ", entry.findtext("a:title", "", ns)).strip(),
             "abstract": re.sub(r"\s+", " ", entry.findtext("a:summary", "", ns)).strip(),
-            "authors": [{"name": a} for a in authors if a],
+            "authors": _normalize_authors(raw_authors),
             "categories": [c for c in cats if c] or None,
             "createdDate": published or None,
             "updateDate": (entry.findtext("a:updated", "", ns) or "")[:10] or None,

@@ -222,6 +222,14 @@ function buildAbortSignal(meta, timeoutMs) {
   return timeoutSignal;
 }
 
+function ensurePdfFilename(tempFilePath) {
+  const base = path.basename(String(tempFilePath || "").trim());
+  if (!base || base === "." || base === "/") {
+    return "document.pdf";
+  }
+  return /\.pdf$/i.test(base) ? base : `${base}.pdf`;
+}
+
 function wrapScrapePDFWithParsePDF(original, options = {}) {
   if (typeof original !== "function") {
     return original;
@@ -299,7 +307,7 @@ function wrapScrapePDFWithParsePDF(original, options = {}) {
 
     const input = {
       file_content: fileBuf.toString("base64"),
-      filename: path.basename(String(tempFilePath || "document.pdf")) || "document.pdf",
+      filename: ensurePdfFilename(tempFilePath),
       id: meta?.id || "",
       timeout: timeoutMs,
     };
@@ -967,6 +975,7 @@ module.exports = {
   createCategoriesSchema,
   registerCompatRoutes,
   handleSearchPlan,
+  ensurePdfFilename,
   wrapScrapePDFWithParsePDF,
   installOcrWrapper,
   createCompatExtension,

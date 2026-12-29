@@ -22,6 +22,7 @@ research / developer 端点。上游 firecrawl `#6058` 已删除内置的
 > - **未实现 protein 端点**：本服务不提供 `/v2/search/research/proteins`，`firecrawl-mcp` 启动 patch 已禁用 `firecrawl_research_lookup_protein`。
 > - **`offset` / `includeText`**：`fc-compat` 已接受并透传 `offset`（非负整数，需与 `query` 同传；无 `query` 带 `k`/`offset` 返回 `400`），但本服务现阶段未支持 reading-order 分页（FastAPI 忽略 `offset`，响应无 `text` 字段时 MCP 会自行提示）；`includeText` 不是 HTTP 查询参数，传入会被 Zod `strictObject` 拒绝并返回 `400 Invalid query parameters`。
 > - **404 契约**：`GET /v2/research/papers/{id}` 未找到论文时返回 404 JSON `{success: false, code: "NOT_FOUND", error: "paper metadata not found", detail: "paper not found: <id>"}`（保留 `detail` 向后兼容）。
+> - **`authors` 契约**：所有 `PaperHit.authors` 统一归一化为 `list[str] | None`（空值返回 `None`；兼容上游 `str` / `list[str]` / `list[dict]`，避免 `firecrawl-mcp` 3.47+ `fmtAuthors()` 对对象数组调 `.trim()` 抛 `TypeError`）；检索时的作者过滤同时兼容上述三种输入形状。
 > - **`sort`**：`fc-compat` 允许并转发给 `/v2/research/papers`，但本服务 `search_papers` 签名暂未消费该参数（FastAPI 忽略）。
 
 ## 端点 → 后端

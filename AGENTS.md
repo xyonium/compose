@@ -108,7 +108,7 @@ paper-search main  push tool.py
     1. 在真实最新镜像 `dist` 上执行补丁，确认 **0 `WARN patch drift`**；
     2. 重复执行确认幂等；
     3. 对补丁后 `.js` 跑 `node --check`，对 `command` shell 跑 `sh -n`；
-    4. 起服务调 MCP `tools/list`，断言恰好 **12 个核心工具**（`scrape` / `map` / `search` / `crawl` / `check_crawl_status` / `parse` / `research_search_papers` / `research_inspect_paper` / `research_related_papers` / `research_read_paper` / `developer_search` / `gov_search`），且上述禁用工具均不在列。
+    4. 起服务调 MCP `tools/list`，断言恰好 **12 个核心工具**（`firecrawl_scrape` / `firecrawl_map` / `firecrawl_search` / `firecrawl_crawl` / `firecrawl_check_crawl_status` / `firecrawl_parse` / `firecrawl_research_search_papers` / `firecrawl_research_inspect_paper` / `firecrawl_research_related_papers` / `firecrawl_research_read_paper` / `firecrawl_developer_search` / `firecrawl_gov_search`），且上述禁用工具均不在列。
 - 历史（2026-11-19 适配 3.37.0）：首次引入 gov 括号平衡扫描、`blankConst` 引号感知、`ALEXANDRIA_*` 清空与 `WARN patch drift` 告警框架（只告警、不 crash；已打过的不误报）。
 - 启动日志出现 `WARN patch drift` = 锚点又漂了：拉对应 digest 的镜像，按上述双层验证清单更新。
 - 改完 portainer 后跑 `sync-firecrawl`（`pin_mode=keep`）或本地合并才会进 `docker-compose.yaml`。
