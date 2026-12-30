@@ -4,8 +4,7 @@
 改写 `api.runpod.ai/v2/`”方式已废弃。本服务实现 RunPod serverless 契约
 （`POST /runpod/v2/{pod_id}/runsync`），由 API 兼容预加载层
 [`scripts/api-compat-preload.js`](../scripts/api-compat-preload.js) 包装 `pdfParse.js`
-后调用，将 PDF 转发到自托管 MinerU（`/file_parse`），让扫描件/图片型 PDF 走自己的
-GPU 而不是付费 RunPod。
+后调用，将 PDF 转发到自托管 MinerU（优先 4.x `/v1/tasks`，404 时回退 `/file_parse`），让扫描件/图片型 PDF 走自己的 GPU 而不是付费 RunPod。
 
 ## 接线方式与行为边界
 
@@ -22,8 +21,8 @@ GPU 而不是付费 RunPod。
 4. **行为边界**：
    - 文本型 PDF 走容器内原生 Rust 提取，不触发本服务
    - `fast` 模式（`mode === "fast"`）跳过 OCR 并交回原 `pdfParse`（仍抛 `PDFOCRRequiredError`）
-   - 仅处理 `0 < size <= PDF_OCR_MAX_BYTES`（默认 19 MiB）的 PDF
-   - 本服务失败一律返回 502；preload wrapper 对 HTTP 错误、超时（`PDF_OCR_TIMEOUT_MS`，默认 120s，且受 `meta.abort.scrapeTimeout()` 收紧）、非 `COMPLETED` 或空 markdown 一律回退容器内 `pdf-parse`（但 `meta.abort` 外部取消直接抛错不回退）
+   - 仅处理 `0 < size <= PDF_OCR_MAX_BYTES`（compose 默认 50 MiB，等于上游 PDF 下载/parse-upload 上限）的 PDF
+   - 本服务失败一律返回 502；preload wrapper 对 HTTP 错误、超时（`PDF_OCR_TIMEOUT_MS`，compose 默认 240s，且受 `meta.abort.scrapeTimeout()` 收紧）、非 `COMPLETED` 或空 markdown 一律回退容器内 `pdf-parse`（但 `meta.abort` 外部取消直接抛错不回退）
    - **不做图片 OCR，无旧 GCS 缓存**；临时 PDF 文件由外层清理，wrapper 不删除
 
 ## MinerU 契约
@@ -42,8 +41,8 @@ MinerU 开启鉴权后会 401。服务端不支持 `/v1/tasks`（404）时回退
 | 变量 | 默认 | 说明 |
 |---|---|---|
 | `PDF_OCR_URL` | `http://pdf-ocr:3200/runpod/v2`（compose 默认） | OCR 适配器基地址；置空/不设则跳过 OCR 直走 `pdf-parse` |
-| `PDF_OCR_MAX_BYTES` | `19922944`（19 MiB） | 触发 OCR 的文件大小上限（字节）；空文件或超限回退 `pdf-parse` |
-| `PDF_OCR_TIMEOUT_MS` | `120000`（120s） | API 侧调用 OCR 的超时上限（ms），还会被 `meta.abort.scrapeTimeout()` 收紧 |
+| `PDF_OCR_MAX_BYTES` | `52428800`（50 MiB） | 触发 OCR 的文件大小上限（字节）；空文件或超限回退 `pdf-parse`；compose 已透传 |
+| `PDF_OCR_TIMEOUT_MS` | `240000`（240s） | API 侧调用 OCR 的超时上限（ms），还会被 `meta.abort.scrapeTimeout()` 收紧；compose 已透传 |
 | `RUNPOD_MU_POD_ID` | `local` | 拼入 `/{pod_id}/runsync` 路径 |
 | `RUNPOD_MU_API_KEY` | `local` | 非空时带 `Authorization: Bearer ...`（适配器忽略） |
 
@@ -55,7 +54,7 @@ MinerU 开启鉴权后会 401。服务端不支持 `/v1/tasks`（404）时回退
 | `MINERU_API_KEY` | 空 | MinerU V1 API 开启 `MINERU_API_KEY` Bearer 鉴权时必填（值同 MinerU 项目）；空则不带 Authorization，MinerU 会返回 401，OCR 降级 pdf-parse |
 | `MINERU_BACKEND` | `pipeline` | MinerU backend（pipeline / vlm-engine / hybrid-engine …） |
 | `MINERU_TIER` | 空 | 可选 MinerU 4.x PDF/image 档位（`flash` / `basic` / `standard` / `advanced`）；留空由服务端按支持顺序选默认 |
-| `MINERU_TIMEOUT_S` | `300` | 单个 MinerU 任务的硬上限（秒）；请求里的 scrapeTimeout 可进一步收紧 |
+| `MINERU_TIMEOUT_S` | `300` | 单个 MinerU 任务的硬上限（秒）；compose 已透传；请求里的 scrapeTimeout 可进一步收紧 |
 | `LOG_LEVEL` | `INFO` | |
 
 ## 验收

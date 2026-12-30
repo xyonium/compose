@@ -10,8 +10,10 @@ const path = require("node:path");
 
 const EXTENSION_NAME = "fc-compat";
 const DEFAULT_APP_ROOT = "/app";
-const DEFAULT_OCR_MAX_BYTES = 19 * 1024 * 1024;
-const DEFAULT_OCR_TIMEOUT_MS = 120_000;
+// Firecrawl's PDF download / parse-upload cap is 50 MiB; the OCR adapter is
+// still limited by its own 300s MinerU budget and the request scrapeTimeout.
+const DEFAULT_OCR_MAX_BYTES = 50 * 1024 * 1024;
+const DEFAULT_OCR_TIMEOUT_MS = 240_000;
 
 const DEVELOPER_SEARCH_TIMEOUT_MS = 15_000;
 const PAPER_SEARCH_TIMEOUT_MS = 30_000;

@@ -80,7 +80,7 @@ paper-search main  push tool.py
 - **OCR wrapper 行为与边界**：包装 `dist/src/scraper/scrapeURL/engines/pdf/pdfParse.js` 的 `scrapePDFWithParsePDF`（通过 `pdf/index.js` 重导出可见且幂等）：
   - `pdf-ocr` 转发 MinerU 时优先走 MinerU 4.x `/v1/tasks`（创建任务 → 上传 → 轮询 → 结果 zip 的 `markdown.md`），404 才回退旧版 `/file_parse`；若 MinerU V1 API 开启鉴权，需要项目 env 的 `MINERU_API_KEY`（compose 透传到 pdf-ocr；缺失会 401 → 降级 `pdf-parse`）；可选 `MINERU_TIER`。
   - 文本 PDF 走 Rust 不触发 OCR；`PDF_OCR_URL` 未设或 `mode === "fast"` 时直调原 `pdfParse`（`fast` 仍抛 `PDFOCRRequiredError`）。
-  - 仅处理 `0 < size <= PDF_OCR_MAX_BYTES`（默认 19 MiB）；超时取 `min(PDF_OCR_TIMEOUT_MS, meta.abort.scrapeTimeout())`（默认 120s）。
+  - 仅处理 `0 < size <= PDF_OCR_MAX_BYTES`（默认 50 MiB，等于上游 PDF 上限）；超时取 `min(PDF_OCR_TIMEOUT_MS, meta.abort.scrapeTimeout())`（默认 240s）。
   - `POST ${PDF_OCR_URL}/${RUNPOD_MU_POD_ID}/runsync`（非空 `RUNPOD_MU_API_KEY` 带 `Bearer`）；HTTP 错误、超时、非 `COMPLETED`、空 markdown 一律回退原 `pdfParse`；`meta.abort` 外部取消直接抛错不回退；不做图片 OCR、无旧 GCS 缓存；temp 文件由外层清理。
 - **测试入口**：`scripts/tests/test_api_compat.js`（单测支持无 runtime 直接跑；设 `FC_COMPAT_APP_ROOT=<extracted-app-root>` 跑完整集成测试；直接 import 源码时设 `FC_COMPAT_NO_AUTO_INSTALL=1`）。
 

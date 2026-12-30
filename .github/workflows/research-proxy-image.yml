@@ -40,6 +40,9 @@ jobs:
 
       - uses: docker/setup-buildx-action@v3
 
+      - name: Run research-proxy tests
+        run: python3 -m unittest discover -s research-proxy/tests -p 'test_*.py'
+
       - name: Build and push
         uses: docker/build-push-action@v5
         with:

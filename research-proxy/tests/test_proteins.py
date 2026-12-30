@@ -29,6 +29,18 @@ if "httpx" not in sys.modules:
     httpx_stub.Headers = dict
     sys.modules["httpx"] = httpx_stub
 
+import httpx  # noqa: E402
+
+if not hasattr(httpx, "HTTPStatusError"):
+    class _HTTPStatusError(Exception):
+        def __init__(self, message: str = "http status error") -> None:
+            super().__init__(message)
+            self.response = types.SimpleNamespace(status_code=404)
+
+    httpx.HTTPStatusError = _HTTPStatusError
+if not hasattr(httpx, "TimeoutException"):
+    httpx.TimeoutException = type("TimeoutException", (getattr(httpx, "HTTPError", Exception),), {})
+
 from app import proteins  # noqa: E402
 
 
@@ -150,7 +162,7 @@ class _FakeResponse:
     def raise_for_status(self):
         if self.status_code >= 400:
             err = httpx.HTTPStatusError(f"status {self.status_code}")
-            err.response.status_code = self.status_code
+            err.response = types.SimpleNamespace(status_code=self.status_code)
             raise err
 
     def json(self):
@@ -423,6 +435,133 @@ class LookupTests(unittest.TestCase):
             out = asyncio.run(proteins.lookup_protein("KPCB_HUMAN"))
         self.assertEqual(out["match"], "found")
         self.assertEqual(out["protein"]["matchedBy"], "entry_name")
+
+    def test_escape_term_strips_control_characters(self):
+        self.assertEqual(proteins._escape_term("a\nb\x00c"), "a b c")
+
+
+class OrganismResolutionTests(unittest.TestCase):
+    def test_scientific_name_uses_fielded_query(self):
+        def handler(url, params):
+            if url.endswith("/taxonomy/search") and params.get("query") == 'scientific:"Escherichia coli"':
+                return _FakeResponse(
+                    {
+                        "results": [
+                            {"taxonId": 562, "scientificName": "Escherichia coli", "commonName": None, "rank": "species"},
+                            {"taxonId": 37762, "scientificName": "Escherichia coli B", "rank": "strain"},
+                        ]
+                    }
+                )
+            raise AssertionError(f"unexpected taxonomy call {url} {params}")
+
+        fake = _FakeClient(handler)
+        with mock.patch.object(proteins, "client", return_value=fake):
+            taxon = asyncio.run(proteins._resolve_organism("Escherichia coli"))
+        self.assertEqual(taxon, 562)
+
+    def test_common_name_picks_unique_species_among_strains(self):
+        def handler(url, params):
+            q = params.get("query", "")
+            if url.endswith("/taxonomy/search") and q == 'scientific:"Baker\x27s yeast"':
+                return _FakeResponse({"results": []})
+            if url.endswith("/taxonomy/search") and q == 'common:"Baker\x27s yeast"':
+                return _FakeResponse(
+                    {
+                        "results": [
+                            {"taxonId": 4932, "scientificName": "Saccharomyces cerevisiae", "commonName": "Baker's yeast", "rank": "species"},
+                            {"taxonId": 285006, "scientificName": "Saccharomyces cerevisiae (strain RM11-1a)", "commonName": "Baker's yeast", "rank": "strain"},
+                        ]
+                    }
+                )
+            raise AssertionError(f"unexpected taxonomy call {url} {params}")
+
+        fake = _FakeClient(handler)
+        with mock.patch.object(proteins, "client", return_value=fake):
+            taxon = asyncio.run(proteins._resolve_organism("Baker's yeast"))
+        self.assertEqual(taxon, 4932)
+        self.assertEqual(len(fake.calls), 2)
+
+    def test_common_name_shared_by_several_species_is_rejected(self):
+        def handler(url, params):
+            q = params.get("query", "")
+            if url.endswith("/taxonomy/search") and q.startswith("scientific:"):
+                return _FakeResponse({"results": []})
+            if url.endswith("/taxonomy/search") and q == 'common:"Fruit fly"':
+                return _FakeResponse(
+                    {
+                        "results": [
+                            {"taxonId": 7216, "scientificName": "Drosophila ambigua", "commonName": "Fruit fly", "rank": "species"},
+                            {"taxonId": 7217, "scientificName": "Drosophila ananassae", "commonName": "Fruit fly", "rank": "species"},
+                        ]
+                    }
+                )
+            raise AssertionError(f"unexpected taxonomy call {url} {params}")
+
+        fake = _FakeClient(handler)
+        with mock.patch.object(proteins, "client", return_value=fake):
+            with self.assertRaises(proteins.InvalidOrganism):
+                asyncio.run(proteins._resolve_organism("Fruit fly"))
+
+    def test_overflow_numeric_organism_is_rejected_without_http(self):
+        fake = _FakeClient(lambda url, params: (_ for _ in ()).throw(AssertionError("unexpected HTTP")))
+        with mock.patch.object(proteins, "client", return_value=fake):
+            with self.assertRaises(proteins.InvalidOrganism):
+                asyncio.run(proteins.lookup_protein("P05771", "99999999999999999999"))
+        self.assertEqual(fake.calls, [])
+
+    def test_unicode_digit_organism_is_rejected_without_http(self):
+        fake = _FakeClient(lambda url, params: (_ for _ in ()).throw(AssertionError("unexpected HTTP")))
+        with mock.patch.object(proteins, "client", return_value=fake):
+            with self.assertRaises(proteins.InvalidOrganism):
+                asyncio.run(proteins.lookup_protein("P05771", "\u00b2"))
+
+    def test_numeric_organism_http_400_maps_to_invalid_organism(self):
+        def handler(url, params):
+            if url.endswith("/taxonomy/42"):
+                return _FakeResponse({}, status=400)
+            raise AssertionError(f"unexpected taxonomy call {url} {params}")
+
+        fake = _FakeClient(handler)
+        with mock.patch.object(proteins, "client", return_value=fake):
+            with self.assertRaises(proteins.InvalidOrganism):
+                asyncio.run(proteins._resolve_organism("42"))
+
+
+class IdentifierFallbackTests(unittest.TestCase):
+    def test_accession_shaped_gene_symbol_falls_back_to_gene(self):
+        target = _entry("Q9P2W7", "B3GA1_HUMAN", "B3GAT1", "Beta-1,3-glucuronyltransferase 1")
+
+        def handler(url, params):
+            q = params.get("query", "")
+            if url.endswith("/uniprotkb/search") and q == '(accession:"B3GAT1")':
+                return _FakeResponse({"results": []}, headers={"x-total-results": "0", "x-uniprot-release": "2026_04"})
+            if url.endswith("/uniprotkb/search") and 'gene_exact:"B3GAT1"' in q:
+                return _FakeResponse({"results": [target]}, headers={"x-total-results": "1", "x-uniprot-release": "2026_04"})
+            raise AssertionError(f"unexpected call {url} {params}")
+
+        fake = _FakeClient(handler)
+        with mock.patch.object(proteins, "client", return_value=fake):
+            out = asyncio.run(proteins.lookup_protein("B3GAT1"))
+        self.assertEqual(out["match"], "found")
+        self.assertEqual(out["protein"]["matchedBy"], "gene")
+        self.assertEqual(out["protein"]["accession"], "Q9P2W7")
+
+    def test_entry_name_shaped_input_falls_back_to_gene(self):
+        target = _entry("P00001", "P00001_HUMAN", "AB_CD", "Some protein")
+
+        def handler(url, params):
+            q = params.get("query", "")
+            if url.endswith("/uniprotkb/search") and 'id:"AB_CD"' in q:
+                return _FakeResponse({"results": []}, headers={"x-total-results": "0", "x-uniprot-release": "2026_04"})
+            if url.endswith("/uniprotkb/search") and 'gene_exact:"AB_CD"' in q:
+                return _FakeResponse({"results": [target]}, headers={"x-total-results": "1", "x-uniprot-release": "2026_04"})
+            raise AssertionError(f"unexpected call {url} {params}")
+
+        fake = _FakeClient(handler)
+        with mock.patch.object(proteins, "client", return_value=fake):
+            out = asyncio.run(proteins.lookup_protein("AB_CD"))
+        self.assertEqual(out["match"], "found")
+        self.assertEqual(out["protein"]["matchedBy"], "gene")
 
 
 if __name__ == "__main__":

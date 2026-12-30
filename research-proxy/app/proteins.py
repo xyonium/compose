@@ -74,6 +74,7 @@ def _notice(release: str) -> str:
 
 def _escape_term(value: str) -> str:
     """Escape a value for placement inside UniProt's quoted query syntax."""
+    value = re.sub(r"[\x00-\x1f\x7f]", " ", value)
     return value.replace("\\", "\\\\").replace('"', '\\"')
 
 
@@ -447,6 +448,21 @@ async def _resolve_organism(organism: str | None) -> int:
     if raw == "9606":
         return 9606
     if raw.isdigit():
+        if not raw.isascii():
+            raise InvalidOrganism(
+                f'unknown organism "{raw}"; pass an NCBI taxon id, scientific name, or UniProt common name'
+            )
+        try:
+            taxon_value = int(raw)
+        except ValueError as exc:
+            raise InvalidOrganism(
+                f'unknown organism "{raw}"; pass an NCBI taxon id, scientific name, or UniProt common name'
+            ) from exc
+        if taxon_value < 1 or taxon_value > 2**31 - 1:
+            raise InvalidOrganism(
+                f'unknown organism "{raw}"; pass an NCBI taxon id, scientific name, or UniProt common name'
+            )
+        raw = str(taxon_value)
         if raw in _ORG_CACHE:
             return _ORG_CACHE[raw]
         resp = await client().get(
@@ -456,7 +472,7 @@ async def _resolve_organism(organism: str | None) -> int:
         try:
             resp.raise_for_status()
         except httpx.HTTPStatusError as exc:
-            if getattr(getattr(exc, "response", None), "status_code", None) == 404:
+            if getattr(getattr(exc, "response", None), "status_code", None) in (400, 404):
                 raise InvalidOrganism(
                     f'unknown organism "{raw}"; pass an NCBI taxon id, scientific name, or UniProt common name'
                 ) from exc
@@ -471,30 +487,57 @@ async def _resolve_organism(organism: str | None) -> int:
     key = raw.casefold()
     if key in _ORG_CACHE:
         return _ORG_CACHE[key]
-    resp = await client().get(
-        f"{UNIPROT_BASE}/taxonomy/search",
-        params={"query": f'"{_escape_term(raw)}"', "format": "json", "size": 100},
-        timeout=HTTP_TIMEOUT,
-    )
-    resp.raise_for_status()
-    data = resp.json()
-    results = data.get("results") if isinstance(data, dict) else []
-    matches: dict[int, dict[str, Any]] = {}
-    for item in results or []:
-        item = item or {}
-        scientific = str(item.get("scientificName") or "")
-        common = str(item.get("commonName") or "")
-        if scientific.casefold() != key and common.casefold() != key:
-            continue
-        try:
-            taxon = int(item.get("taxonId"))
-        except (TypeError, ValueError):
-            continue
-        matches.setdefault(taxon, item)
-    if len(matches) == 1:
-        taxon = next(iter(matches))
-        _ORG_CACHE[key] = taxon
-        return taxon
+
+    async def search(field: str) -> dict[int, dict[str, Any]]:
+        resp = await client().get(
+            f"{UNIPROT_BASE}/taxonomy/search",
+            params={
+                "query": f'{field}:"{_escape_term(raw)}"',
+                "format": "json",
+                "size": 100,
+            },
+            timeout=HTTP_TIMEOUT,
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        results = data.get("results") if isinstance(data, dict) else []
+        found: dict[int, dict[str, Any]] = {}
+        for item in results or []:
+            item = item or {}
+            if field == "scientific":
+                matched = str(item.get("scientificName") or "").casefold() == key
+            else:
+                matched = str(item.get("commonName") or "").casefold() == key
+            if not matched:
+                continue
+            try:
+                taxon = int(item.get("taxonId"))
+            except (TypeError, ValueError):
+                continue
+            found.setdefault(taxon, item)
+        return found
+
+    matches = await search("scientific")
+    if not matches:
+        matches = await search("common")
+
+    def choose(candidates: dict[int, dict[str, Any]]) -> int | None:
+        if len(candidates) == 1:
+            return next(iter(candidates))
+        species = [
+            taxon
+            for taxon, item in candidates.items()
+            if str((item or {}).get("rank") or "").casefold() == "species"
+        ]
+        if len(species) == 1:
+            return species[0]
+        return None
+
+    chosen = choose(matches)
+    if chosen is not None:
+        _ORG_CACHE[key] = chosen
+        return chosen
+
     if len(matches) > 1:
         examples = "; ".join(
             f"{taxon_id} {str(item.get('scientificName') or '')}".strip()
@@ -504,6 +547,8 @@ async def _resolve_organism(organism: str | None) -> int:
             f'organism name "{raw}" matches {len(matches)} taxa ({examples}); '
             "pass an NCBI taxon id or scientific name"
         )
+    if len(matches) == 1:
+        return next(iter(matches))
     raise InvalidOrganism(
         f'unknown organism "{raw}"; pass an NCBI taxon id, scientific name, or UniProt common name'
     )
@@ -653,7 +698,17 @@ async def lookup_protein(protein: str, organism: str | None = None) -> dict[str,
     taxon_id = await _resolve_organism(organism)
 
     if _is_accession(raw):
-        return await _lookup_accession(_strip_isoform(raw))
+        has_isoform_suffix = bool(_ISOFORM_SUFFIX_RE.search(raw))
+        result = await _lookup_accession(_strip_isoform(raw))
+        # Real gene symbols can look like accessions (for example B3GAT1).
+        # Only an explicitly suffixed accession is unambiguously an isoform ID;
+        # otherwise a miss falls through to the gene/protein-name lookup.
+        if result.get("match") == "not_found" and not has_isoform_suffix:
+            return await _lookup_gene_or_name(raw, taxon_id, other_organisms=False)
+        return result
     if _is_entry_name(raw):
-        return await _lookup_entry_name(raw)
+        result = await _lookup_entry_name(raw)
+        if result.get("match") == "not_found":
+            return await _lookup_gene_or_name(raw, taxon_id, other_organisms=False)
+        return result
     return await _lookup_gene_or_name(raw, taxon_id, other_organisms=False)

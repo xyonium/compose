@@ -73,8 +73,8 @@
 ### pdf-ocr 速览
 
 - **上游 `#5300` 已删除内置 RunPod OCR 引擎（`runpodMU.js`）**；旧版“api 启动 sed 改 `runpodMU.js`”已废弃。
-- 现由预加载兼容模块 [`scripts/api-compat-preload.js`](scripts/api-compat-preload.js) 在 `process.start` 角色门控（`api` / `queue-worker` / `nuq-worker` / `nuq-fdb-worker`）下包装 `dist/src/scraper/scrapeURL/engines/pdf/pdfParse.js` 的 `scrapePDFWithParsePDF`，调用 `POST ${PDF_OCR_URL}/${RUNPOD_MU_POD_ID}/runsync`（compose 默认 `PDF_OCR_URL=http://pdf-ocr:3200/runpod/v2`），由本服务适配到 MinerU `/file_parse`。
-- 行为边界：文本型 PDF 走原生 Rust 提取，不触发 OCR；`fast` 模式跳过 OCR 并交回原 `pdfParse`（仍抛 `PDFOCRRequiredError`）；仅处理 `0 < size <= PDF_OCR_MAX_BYTES`（默认 19 MiB）的文件；HTTP 错误、超时（`PDF_OCR_TIMEOUT_MS`，默认 120s，且受 `scrapeTimeout` 收紧）、非 `COMPLETED` 或空 markdown 一律回退 `pdf-parse`（但 `meta.abort` 外部取消直接抛错不回退）；不做图片 OCR、无旧 GCS 缓存；临时文件由外层清理，wrapper 不删除。
+- 现由预加载兼容模块 [`scripts/api-compat-preload.js`](scripts/api-compat-preload.js) 在 `process.start` 角色门控（`api` / `queue-worker` / `nuq-worker` / `nuq-fdb-worker`）下包装 `dist/src/scraper/scrapeURL/engines/pdf/pdfParse.js` 的 `scrapePDFWithParsePDF`，调用 `POST ${PDF_OCR_URL}/${RUNPOD_MU_POD_ID}/runsync`（compose 默认 `PDF_OCR_URL=http://pdf-ocr:3200/runpod/v2`），由本服务适配到 MinerU 4.x `/v1/tasks`（404 时回退 `/file_parse`）。
+- 行为边界：文本型 PDF 走原生 Rust 提取，不触发 OCR；`fast` 模式跳过 OCR 并交回原 `pdfParse`（仍抛 `PDFOCRRequiredError`）；仅处理 `0 < size <= PDF_OCR_MAX_BYTES`（默认 50 MiB，等于上游 PDF 下载/parse-upload 上限）的文件；HTTP 错误、超时（`PDF_OCR_TIMEOUT_MS`，默认 240s，且受 `scrapeTimeout` 收紧）、非 `COMPLETED` 或空 markdown 一律回退 `pdf-parse`（但 `meta.abort` 外部取消直接抛错不回退）；不做图片 OCR、无旧 GCS 缓存；临时文件由外层清理，wrapper 不删除。
 - 细节见 `pdf-ocr/README.md`
 
 ## 环境变量：超越上游文档的实战理解
@@ -86,11 +86,11 @@
 | `PARSE_UPLOAD_REF_SECRET` | 两阶段 parse 上传（`/v2/parse/upload-url` → PUT → `/v2/parse?uploadRef=`）的 HMAC 签名密钥。**不配则 upload-url 报错，但 multipart 直传 `/v2/parse` 不需要它**。本栈 api 容器 `ENV=local`（上游 compose 默认值），解锁了内存 storage driver，无需 GCS；签名 ref 结构为 `base64(json).hmac`，含 50MB 上限与过期时间。已实测全流程可用 |
 | `PDF_RUST_EXTRACT_ENABLE` | 上游默认**不开**（stringbool）。本栈默认 `true`：用镜像内的 firecrawl-rs 原生 Rust 提取文本型 PDF，质量优于 pdf-parse 兜底 |
 | `PDF_OCR_URL` | **由兼容预加载层读取**（上游 `#5300` 已删内置 RunPod OCR）。compose 默认 `http://pdf-ocr:3200/runpod/v2`；若置空/不设则跳过 OCR 直走 `pdf-parse` |
-| `PDF_OCR_MAX_BYTES` | 可选（兼容预加载层读取，默认 `19922944` 即 19 MiB）。超过该大小或为空文件时跳过 OCR 回退 `pdf-parse` |
-| `PDF_OCR_TIMEOUT_MS` | 可选（兼容预加载层读取，默认 `120000` 即 120s）。实际超时取 `min(PDF_OCR_TIMEOUT_MS, meta.abort.scrapeTimeout())` |
+| `PDF_OCR_MAX_BYTES` | 可选（兼容预加载层读取；compose 默认 `52428800` 即 50 MiB，等于上游 PDF 上限）。超过该大小或为空文件时跳过 OCR 回退 `pdf-parse`；更小可降低 Node/OCR 内存峰值 |
+| `PDF_OCR_TIMEOUT_MS` | 可选（兼容预加载层读取；compose 默认 `240000` 即 240s）。实际超时取 `min(PDF_OCR_TIMEOUT_MS, meta.abort.scrapeTimeout())`；`/v2/parse` 默认 60s，会被 scrapeTimeout 收紧 |
 | `RUNPOD_MU_API_KEY` / `RUNPOD_MU_POD_ID` | **由兼容预加载层读取**（不再有启动 sed）。`RUNPOD_MU_POD_ID` 默认 `local`，拼入 `${PDF_OCR_URL}/${podId}/runsync` 路径；`RUNPOD_MU_API_KEY` 若非空则发 `Bearer` 头（pdf-ocr 适配器忽略） |
 | `MINERU_BASE_URL` / `MINERU_BACKEND` | pdf-ocr 的上游：自托管 MinerU 地址与 backend（默认 `pipeline`）。`MINERU_BASE_URL` **无默认（必填）**——真实主机名不入库，由项目 env 注入；为空则 OCR 全 502 降级 pdf-parse，pdf-ocr 启动日志有 warning |
-| `MINERU_API_KEY` | pdf-ocr 调 MinerU V1 API 的 Bearer 密钥；MinerU 开启鉴权时必填（与本栈 gpu 环境 `mineru` 项目的同名变量同值）；缺失时 MinerU `/file_parse` 返回 401，OCR 降级 pdf-parse |
+| `MINERU_API_KEY` | pdf-ocr 调 MinerU V1 API 的 Bearer 密钥；MinerU 开启鉴权时必填（与本栈 gpu 环境 `mineru` 项目的同名变量同值）；缺失时 MinerU `/v1/tasks`（或回退的 `/file_parse`）返回 401，OCR 降级 pdf-parse |
 | `MINERU_TIER` | 可选 MinerU 4.x PDF/image 档位（`flash` / `basic` / `standard` / `advanced`）；留空由 MinerU 服务端按可用档位选默认 |
 | `PDF_MU_V2_*` | **别配**。旧版上游 v2 影子实验变量，已无作用 |
 | `CLOUD_SERVICE` | **千万别在 MCP 上设 `true`**：虽能把 parse 工具切成 hosted 两阶段上传，但会连带开启 OAuth + SAFE_MODE，无凭据时 getClient 直接 Unauthorized，全部免 key 用法报废 |
@@ -103,7 +103,7 @@
 
 - **categories 路由行为（2026-12-28 兼容层现状）**：`/v2/search` 的 `research` 走上游原生 14 个学术站点过滤，`pdf` 走 `filetype:pdf`；`developer` 由 `fc-compat` 的 `search.plan` hook 调 `research-proxy` `/v2/code/search` 映射结果（上游失败或未设时安全回空）；`gov` 在 `/v2/search` 里由兼容层返回空集（独立 `firecrawl_gov_search` 工具走云端/rotator）；`github` 会被 schema 拒绝并提示已移除
 - **MCP 法律检索引导**：MCP 3.47 启动 patch 已把 `firecrawl_search` 的 `categories` 收窄为 `research`/`pdf`/`developer`（schema enum 不再含 `gov`），法律/法规问题只引导 `firecrawl_gov_search`；直接调 API 传 `categories:["gov"]` 仍返回空集
-- **PDF 管线顺序**：firecrawl-rs（Rust，文本型 PDF 零配置）→ OCR wrapper（`fc-compat` 包装 `scrapePDFWithParsePDF`，调用 `pdf-ocr`→MinerU；仅 `mode !== "fast"` 且 `≤19MB`）→ pdf-parse（纯 JS 兜底，总在）。任一级失败自动降级下一级（`meta.abort` 除外）
+- **PDF 管线顺序**：firecrawl-rs（Rust，文本型 PDF 零配置）→ OCR wrapper（`fc-compat` 包装 `scrapePDFWithParsePDF`，调用 `pdf-ocr`→MinerU；仅 `mode !== "fast"` 且 `≤50MiB`，由 `PDF_OCR_MAX_BYTES` 配置）→ pdf-parse（纯 JS 兜底，总在）。任一级失败自动降级下一级（`meta.abort` 除外）
 - **MCP 的 parse 工具**：local 模式下 `filePath` 在 **MCP 容器**文件系统上解析，客户端本地路径必 ENOENT。
   工具描述已注入 REMOTE PARSE NOTE 引导 agent 改用 HTTP multipart `POST /v2/parse`；
   NOTE 里的端点域名由容器 env `${FIRECRAWL_DOMAIN}` 生成（2026-10 起不再硬编码）
