@@ -110,10 +110,11 @@ paper-search main  push tool.py
     1. 在真实最新镜像 `dist` 上执行补丁，确认 **0 `WARN patch drift`**；
     2. 重复执行确认幂等；
     3. 对补丁后 `.js` 跑 `node --check`，对 `command` shell 跑 `sh -n`；
-    4. 起服务调 MCP `tools/list`，断言恰好 **13 个核心工具**（`firecrawl_scrape` / `firecrawl_map` / `firecrawl_search` / `firecrawl_crawl` / `firecrawl_check_crawl_status` / `firecrawl_parse` / `firecrawl_research_search_papers` / `firecrawl_research_inspect_paper` / `firecrawl_research_related_papers` / `firecrawl_research_read_paper` / `firecrawl_research_lookup_protein` / `firecrawl_developer_search` / `firecrawl_gov_search`），且上述禁用工具均不在列。
+    4. 起服务调 MCP `tools/list`，断言恰好 **14 个核心工具**（`firecrawl_scrape` / `firecrawl_map` / `firecrawl_search` / `firecrawl_crawl` / `firecrawl_check_crawl_status` / `firecrawl_parse` / `firecrawl_read_image` / `firecrawl_research_search_papers` / `firecrawl_research_inspect_paper` / `firecrawl_research_related_papers` / `firecrawl_research_read_paper` / `firecrawl_research_lookup_protein` / `firecrawl_developer_search` / `firecrawl_gov_search`），且上述禁用工具均不在列。
 - 历史（2026-11-19 适配 3.37.0）：首次引入 gov 括号平衡扫描、`blankConst` 引号感知、`ALEXANDRIA_*` 清空与 `WARN patch drift` 告警框架（只告警、不 crash；已打过的不误报）。
   - 启动日志出现 `WARN patch drift` = 锚点又漂了：拉对应 digest 的镜像，按上述双层验证清单更新。
 - `firecrawl_search` 的 `categories` schema 已不再暴露 `gov`（仅 research/pdf/developer），法律检索一律引导 `firecrawl_gov_search`；`request.search.categories` 在 API 侧仍兼容 gov 但返回空集。
+- `firecrawl_read_image` 由 MCP 启动 patch 额外注册：输入图片 URL、内部调用 API `formats: ["rawBase64"]`、返回 MCP image content block（PNG/JPEG/WebP/GIF，默认 10 MiB 上限）；`firecrawl_scrape` 的 guidance 明确返回文本/图片 URL、不返回图像像素且不 OCR；当前没有图片 OCR 模式。
 - 改完 portainer 后跑 `sync-firecrawl`（`pin_mode=keep`）或本地合并才会进 `docker-compose.yaml`。
 
 ## 验收

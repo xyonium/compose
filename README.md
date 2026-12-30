@@ -27,7 +27,7 @@
 - 环境变量 `FIRECRAWL_MCP_LIBRARY_SKILLS: "false"`（关闭 `firecrawl_save_skill` / library skills 指引），补丁同时禁用所有 cloud-only 工具：`find_tools`、`alexandria_library_*`、`save_skill`、`monitor`、`usage`（credit_usage）、`agent` / `agent_status`、`interact` / `interact_stop`、`job` / `batch`（`registerJobRunTools` + `jobToolsAvailable=false`）、`enrich` / `jobs` / `shopping` / `vault` / `creator-alerts`。`firecrawl_research_lookup_protein` 现在由 `research-proxy` 的 UniProt 端点实现并保持启用。
 - `gov_search` 绕过 `client.http` 的 origin pinning（3.47+ 新锚点 `const search = (qs) => client.http.get(...)`，保留 3.37.0 括号平衡扫描 fallback），改用纯 `fetch` 直连 `FIRECRAWL_GOV_BASE_URL`（或默认云端免费档）。
 - 启动补丁用 `replaceAll` 向 active search schema 注入 SearXNG `!bang` 引导，清空 12 个 cloud-only 插值常量并清理 3.47 profile/tool 描述残余。
-- **实际 `tools/list` 暴露 13 个核心工具**：`firecrawl_scrape`、`firecrawl_map`、`firecrawl_search`、`firecrawl_crawl`、`firecrawl_check_crawl_status`、`firecrawl_parse`、`firecrawl_research_search_papers`、`firecrawl_research_inspect_paper`、`firecrawl_research_related_papers`、`firecrawl_research_read_paper`、`firecrawl_research_lookup_protein`、`firecrawl_developer_search`、`firecrawl_gov_search`。
+- **实际 `tools/list` 暴露 14 个核心工具**：`firecrawl_scrape`、`firecrawl_map`、`firecrawl_search`、`firecrawl_crawl`、`firecrawl_check_crawl_status`、`firecrawl_parse`、`firecrawl_read_image`、`firecrawl_research_search_papers`、`firecrawl_research_inspect_paper`、`firecrawl_research_related_papers`、`firecrawl_research_read_paper`、`firecrawl_research_lookup_protein`、`firecrawl_developer_search`、`firecrawl_gov_search`。
 
 ### research-proxy 速览
 
@@ -96,6 +96,7 @@
 | `CLOUD_SERVICE` | **千万别在 MCP 上设 `true`**：虽能把 parse 工具切成 hosted 两阶段上传，但会连带开启 OAuth + SAFE_MODE，无凭据时 getClient 直接 Unauthorized，全部免 key 用法报废 |
 | `RESEARCH_PROXY_URL` | **上游 `#6058` 已不再识别该变量**；现由 API 兼容预加载扩展（`fc-compat`）读取它（compose 配为 `http://research-proxy:3100`），挂回 `/v2/search/research/*`、`/v2/research/*`（legacy）、`/v2/search/developer`、`/v2/developer*` 以及 `/v2/search` 的 `developer` category。不设则兼容路由返回 404，`developer` category 返回空结果 |
 | `FIRECRAWL_MCP_LIBRARY_SKILLS` | 可选（MCP 3.47+ 开关）；本栈 compose 默认设为 `"false"`，关闭 `firecrawl_save_skill` 与 library skills 指引 |
+| `FIRECRAWL_READ_IMAGE_MAX_BYTES` | `firecrawl_read_image` 返回图片的字节上限（compose 默认 `10485760` 即 10 MiB）；超过会报错并建议换小图或调高（大图仍建议客户端降采样）；该工具只返回原图，不 OCR |
 | `USE_GO_MARKDOWN_PARSER` | 上游默认**关闭**、SELF_HOST 文档完全没提。本栈默认 `true`：HTML→Markdown 走镜像内的 Go 解析器（koffi `.async` → libuv 线程池），**不占 Node 主事件循环**。不设则回落纯 JS Turndown，在 api 进程内同步跑，3 MB 级大表页实测 100% CPU 卡死数分钟，把整个 `:3002`（含 `/v2/search`）带死 |
 | `FIRECRAWL_MCP_ALLOWED_HOSTS` | mcp 服务的 FastMCP Host 白名单（DNS-rebinding 防护）。默认只放行 `localhost`/`127.0.0.1`/`[::1]`，`HOST=0.0.0.0` 属通配会被跳过。**必须填对外域名**（本栈用 `${FIRECRAWL_DOMAIN}`），否则经 traefik 的所有 MCP 调用 403 `Forbidden: Host ... is not allowed`。别图省事写 `*` |
 
@@ -103,6 +104,7 @@
 
 - **categories 路由行为（2026-12-28 兼容层现状）**：`/v2/search` 的 `research` 走上游原生 14 个学术站点过滤，`pdf` 走 `filetype:pdf`；`developer` 由 `fc-compat` 的 `search.plan` hook 调 `research-proxy` `/v2/code/search` 映射结果（上游失败或未设时安全回空）；`gov` 在 `/v2/search` 里由兼容层返回空集（独立 `firecrawl_gov_search` 工具走云端/rotator）；`github` 会被 schema 拒绝并提示已移除
 - **MCP 法律检索引导**：MCP 3.47 启动 patch 已把 `firecrawl_search` 的 `categories` 收窄为 `research`/`pdf`/`developer`（schema enum 不再含 `gov`），法律/法规问题只引导 `firecrawl_gov_search`；直接调 API 传 `categories:["gov"]` 仍返回空集
+- **MCP 图片读取引导**：`firecrawl_scrape` 明确声明只返回文本/图片 URL，不返回图片像素、不做 OCR；需要看图片时先取图片 URL，再调用 `firecrawl_read_image`（返回标准 MCP image content block，支持 PNG/JPEG/WebP/GIF，默认上限 `FIRECRAWL_READ_IMAGE_MAX_BYTES=10485760`）。当前未提供图片 OCR；`firecrawl_read_image` 不返回 OCR 文本。
 - **PDF 管线顺序**：firecrawl-rs（Rust，文本型 PDF 零配置）→ OCR wrapper（`fc-compat` 包装 `scrapePDFWithParsePDF`，调用 `pdf-ocr`→MinerU；仅 `mode !== "fast"` 且 `≤50MiB`，由 `PDF_OCR_MAX_BYTES` 配置）→ pdf-parse（纯 JS 兜底，总在）。任一级失败自动降级下一级（`meta.abort` 除外）
 - **MCP 的 parse 工具**：local 模式下 `filePath` 在 **MCP 容器**文件系统上解析，客户端本地路径必 ENOENT。
   工具描述已注入 REMOTE PARSE NOTE 引导 agent 改用 HTTP multipart `POST /v2/parse`；
