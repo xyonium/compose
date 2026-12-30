@@ -49,6 +49,7 @@ MinerU 3.x 通常同步完成；若返回 pending 状态则按 `task_id` 轮询 
 | 变量 | 默认 | 说明 |
 |---|---|---|
 | `MINERU_BASE_URL` | **无（必填）** | MinerU API 地址——真实主机名不入库，由项目 env 经 compose `${MINERU_BASE_URL}` 注入；为空则所有 OCR 请求 502（firecrawl 降级 pdf-parse），启动日志有 warning |
+| `MINERU_API_KEY` | 空 | MinerU V1 API 开启 `MINERU_API_KEY` Bearer 鉴权时必填（值同 MinerU 项目）；空则不带 Authorization，MinerU 会返回 401，OCR 降级 pdf-parse |
 | `MINERU_BACKEND` | `pipeline` | MinerU backend（pipeline / vlm-engine / hybrid-engine …） |
 | `MINERU_TIMEOUT_S` | `300` | 单个 MinerU 任务的硬上限（秒）；请求里的 scrapeTimeout 可进一步收紧 |
 | `LOG_LEVEL` | `INFO` | |

@@ -244,6 +244,9 @@ services:
       # MinerU 地址无默认（默认即泄漏内网主机名）：项目 env **必填**
       MINERU_BASE_URL: ${MINERU_BASE_URL}
       MINERU_BACKEND: ${MINERU_BACKEND:-pipeline}
+      # MinerU V1 API 开启 Bearer 鉴权时必填（与 gpu 环境 mineru 项目同值）；
+      # 不设则该服务收到的 MinerU /file_parse 401 → API 降级 pdf-parse。
+      MINERU_API_KEY: ${MINERU_API_KEY:-}
     networks:
       - backend
 

@@ -1,13 +1,13 @@
 """pdf-ocr — RunPod-MU-compatible OCR adapter backed by a self-hosted MinerU API.
 
-firecrawl's pdf engine (engines/pdf/runpodMU.ts) only speaks the RunPod
-serverless contract, and its base URL is hardcoded to api.runpod.ai. This
-service implements that contract — POST /runpod/v2/{pod_id}/runsync taking
+firecrawl's api compat preload wraps its pdf-parse fallback and speaks the
+RunPod serverless contract — POST /runpod/v2/{pod_id}/runsync taking
 {input: {file_content: <base64 pdf>, ...}} and returning
-{id, status: "COMPLETED", output: {markdown}} — and forwards the PDF to a
-MinerU server (/file_parse). The firecrawl api container's startup sed patch
-rewrites the hardcoded base URL to this service; RUNPOD_MU_API_KEY/POD_ID
-only need to be non-empty (the bearer key is ignored here).
+{id, status: "COMPLETED", output: {markdown}}. This service implements that
+contract and forwards the PDF to a MinerU server (/file_parse). If MinerU V1
+API auth is enabled, set MINERU_API_KEY and requests carry it as a Bearer
+token; RUNPOD_MU_API_KEY/POD_ID only need to be non-empty (the bearer key
+received from firecrawl is ignored here).
 
 Any failure returns 502 on purpose: firecrawl treats MU errors as
 "fall back to in-container pdf-parse", which is exactly what we want.
@@ -26,6 +26,7 @@ from fastapi.responses import JSONResponse
 # 无默认地址：真实 MinerU 主机名不入库，部署时由 compose 经项目 env 注入（必填）。
 MINERU_BASE_URL = os.environ.get("MINERU_BASE_URL", "").rstrip("/")
 MINERU_BACKEND = os.environ.get("MINERU_BACKEND", "pipeline")
+MINERU_API_KEY = os.environ.get("MINERU_API_KEY", "").strip()
 # Hard ceiling for one MinerU job; the per-request `timeout` (ms, from
 # firecrawl's scrapeTimeout) can lower it further.
 MINERU_TIMEOUT_S = float(os.environ.get("MINERU_TIMEOUT_S", "300"))
@@ -54,6 +55,19 @@ def _err(status: int, msg: str):
     return JSONResponse({"error": msg}, status_code=status)
 
 
+def _mineru_headers() -> dict[str, str]:
+    """Bearer auth for MinerU V1 deployments that set MINERU_API_KEY."""
+    return {"Authorization": f"Bearer {MINERU_API_KEY}"} if MINERU_API_KEY else {}
+
+
+def _headers_for_mineru_url(url: str) -> dict[str, str]:
+    if not MINERU_API_KEY or not MINERU_BASE_URL:
+        return {}
+    if url == MINERU_BASE_URL or url.startswith(f"{MINERU_BASE_URL}/"):
+        return _mineru_headers()
+    return {}
+
+
 def _extract_markdown(payload: dict) -> str | None:
     results = payload.get("results") or {}
     parts = [
@@ -69,7 +83,11 @@ def _extract_markdown(payload: dict) -> str | None:
 async def healthz():
     mineru_ok = False
     try:
-        r = await client().get(f"{MINERU_BASE_URL}/health", timeout=5.0)
+        r = await client().get(
+            f"{MINERU_BASE_URL}/health",
+            headers=_mineru_headers(),
+            timeout=5.0,
+        )
         mineru_ok = r.status_code == 200
     except httpx.HTTPError:
         pass
@@ -114,6 +132,7 @@ async def runsync(pod_id: str, request: Request):
     try:
         r = await client().post(
             f"{MINERU_BASE_URL}/file_parse",
+            headers=_mineru_headers(),
             files=[("files", (filename, pdf_bytes, "application/pdf"))],
             data=data,
             timeout=budget_s,
@@ -139,7 +158,11 @@ async def runsync(pod_id: str, request: Request):
         while time.monotonic() < deadline:
             await asyncio.sleep(POLL_INTERVAL_S)
             try:
-                sr = await client().get(f"{MINERU_BASE_URL}/tasks/{task_id}", timeout=15.0)
+                sr = await client().get(
+                    f"{MINERU_BASE_URL}/tasks/{task_id}",
+                    headers=_mineru_headers(),
+                    timeout=15.0,
+                )
                 payload = sr.json()
             except httpx.HTTPError:
                 continue
@@ -158,7 +181,11 @@ async def runsync(pod_id: str, request: Request):
         result_url = payload.get("result_url")
         if result_url:
             try:
-                rr = await client().get(result_url, timeout=30.0)
+                rr = await client().get(
+                    result_url,
+                    headers=_headers_for_mineru_url(result_url),
+                    timeout=30.0,
+                )
                 md = _extract_markdown(rr.json())
             except (httpx.HTTPError, ValueError):
                 pass

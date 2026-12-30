@@ -910,6 +910,7 @@ services:
   pdf-ocr:
     container_name: firecrawl-pdf-ocr
     environment:
+      MINERU_API_KEY: ${MINERU_API_KEY:-}
       MINERU_BACKEND: ${MINERU_BACKEND:-pipeline}
       MINERU_BASE_URL: ${MINERU_BASE_URL}
     image: ${JCR_REGISTRY:-ghcr.io}${JCR_REGISTRY:+/ghcr}/xyonium/firecrawl-pdf-ocr@sha256:f29ebd525ce65fe27427ab9e355609fe541985044f810a4df8908e5dd885f9c6
