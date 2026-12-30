@@ -239,7 +239,7 @@ services:
   # api 通过 fc-compat 预加载脚本按 PDF_OCR_URL 调用本服务；失败一律
   # 502，api 会降级回容器内 pdf-parse。镜像由 pdf-ocr-image workflow 云端构建钉版。
   pdf-ocr:
-    image: ${JCR_REGISTRY:-ghcr.io}${JCR_REGISTRY:+/ghcr}/xyonium/firecrawl-pdf-ocr@sha256:78bdca8c512d1914908872eb287a8f62d8d296a956065f14c62bcc3ccc39447d
+    image: ${JCR_REGISTRY:-ghcr.io}${JCR_REGISTRY:+/ghcr}/xyonium/firecrawl-pdf-ocr@sha256:07dd5224582199e2aa88cd0cd5f0155794a0eef5503fabf3cf29e368a05fee27
     container_name: firecrawl-pdf-ocr
     restart: unless-stopped
     environment:
