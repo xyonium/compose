@@ -104,13 +104,13 @@ paper-search main  push tool.py
     - `registerJobRunTools`（3.47+ 两处调用）及 `const jobToolsAvailable = false && Boolean(...)`
     - cloud-only suite：`if (!isLocalKeylessStartup()) { registerEnrichTools(...)` → `if (false ...)`（覆盖 `enrich` / `jobs` / `shopping` / `vault` / `creator-alerts`）
     - `registerMonitorTools`、`registerUsageTools`
-    - `firecrawl_agent` / `firecrawl_agent_status` / `firecrawl_interact` / `firecrawl_interact_stop` / **`firecrawl_research_lookup_protein`**（`research-proxy` 未实现 `/v2/search/research/proteins`）
+    - `firecrawl_agent` / `firecrawl_agent_status` / `firecrawl_interact` / `firecrawl_interact_stop`（`firecrawl_research_lookup_protein` 已由 `research-proxy` 的 UniProt 端点实现并保持启用）
   - `!bang` 引导改用 `replaceAll`（3.47 `dedicatedSearchToolFields` 覆盖 `searchToolBaseFields.query`）；清空 12 个 cloud-only 常量（9 个 `ALEXANDRIA_*` + `VAULT_PUBLISHING_INSTRUCTION` / `OPPORTUNITIES_INSTRUCTION` / `OUT_OF_CREDITS_INSTRUCTION`）；清理 3.47 `FULL`/`KEYLESS`/`SEARCH_PROFILE` 指令尾、scrape/query/toolDetail 描述与 billing/feedback 提示。
   - **双层验证清单**（升级必跑，别只看 `Total patched`）：
     1. 在真实最新镜像 `dist` 上执行补丁，确认 **0 `WARN patch drift`**；
     2. 重复执行确认幂等；
     3. 对补丁后 `.js` 跑 `node --check`，对 `command` shell 跑 `sh -n`；
-    4. 起服务调 MCP `tools/list`，断言恰好 **12 个核心工具**（`firecrawl_scrape` / `firecrawl_map` / `firecrawl_search` / `firecrawl_crawl` / `firecrawl_check_crawl_status` / `firecrawl_parse` / `firecrawl_research_search_papers` / `firecrawl_research_inspect_paper` / `firecrawl_research_related_papers` / `firecrawl_research_read_paper` / `firecrawl_developer_search` / `firecrawl_gov_search`），且上述禁用工具均不在列。
+    4. 起服务调 MCP `tools/list`，断言恰好 **13 个核心工具**（`firecrawl_scrape` / `firecrawl_map` / `firecrawl_search` / `firecrawl_crawl` / `firecrawl_check_crawl_status` / `firecrawl_parse` / `firecrawl_research_search_papers` / `firecrawl_research_inspect_paper` / `firecrawl_research_related_papers` / `firecrawl_research_read_paper` / `firecrawl_research_lookup_protein` / `firecrawl_developer_search` / `firecrawl_gov_search`），且上述禁用工具均不在列。
 - 历史（2026-11-19 适配 3.37.0）：首次引入 gov 括号平衡扫描、`blankConst` 引号感知、`ALEXANDRIA_*` 清空与 `WARN patch drift` 告警框架（只告警、不 crash；已打过的不误报）。
   - 启动日志出现 `WARN patch drift` = 锚点又漂了：拉对应 digest 的镜像，按上述双层验证清单更新。
 - `firecrawl_search` 的 `categories` schema 已不再暴露 `gov`（仅 research/pdf/developer），法律检索一律引导 `firecrawl_gov_search`；`request.search.categories` 在 API 侧仍兼容 gov 但返回空集。

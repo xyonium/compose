@@ -17,24 +17,25 @@
 | `docker-compose.portainer.yaml` | 我们的全部自定义（镜像源、restart、traefik、reverse-proxy 网络、api 兼容预加载与启动 patch、mcp 3.47+ 启动 patch、数据卷） | **要调整部署只改这个文件** |
 | `scripts/api-compat-preload.js` | **API 兼容预加载层唯一源码**（`fc-compat` 扩展）：通过 `NODE_OPTIONS=--require` 注入 API 进程，恢复 `research-proxy` 兼容路由、`/v2/search` 的 `categories` 处理及 PDF OCR 兜底包装 | 手改源码后跑 `scripts/sync-api-compat.py --write` 嵌入 portainer compose |
 | `scripts/sync-api-compat.py` | 确定性打包脚本：将 `scripts/api-compat-preload.js` 做 gzip(`mtime=0`)+base64 后写入/校验 `docker-compose.portainer.yaml` 的 `# BEGIN FC-COMPAT-PRELOAD` 块 | 按需维护，`--check` 必须通过 |
-| `research-proxy/` | research 上游 shim 源码（FastAPI）：桥接 papers-service（/papers/*）+ reach-mcp（/reach/read_url，mcpo）+ GitHub API，让 cloud-only 的 research papers / similar / read / code search 端点自托管可用。镜像由本分支的 `research-proxy-image` workflow 构建到 ghcr 并把 digest 钉回 compose | 手改源码，推送后自动出图+钉版 |
+| `research-proxy/` | research 上游 shim 源码（FastAPI）：桥接 papers-service（/papers/*）+ reach-mcp（/reach/read_url，mcpo）+ GitHub API + UniProt REST（/proteins），让 cloud-only 的 research papers / similar / read / protein lookup / code search 端点自托管可用。镜像由本分支的 `research-proxy-image` workflow 构建到 ghcr 并把 digest 钉回 compose | 手改源码，推送后自动出图+钉版 |
 | `papers-service/` | paper-search-mcp 的替代（FastAPI，端口 3200）：research-proxy 的 /papers/* 上游。检索直连公开学术 API（镜像构建时打进 [paper-search](https://github.com/xyonium/paper-search) 仓库 tool.py 的全部直连适配器，含 scholar 三级链），read 轻量直连，读不了 404 由 shim 落 reach-mcp。镜像由 `papers-service-image` workflow 构建+钉版 | 手改源码，推送后自动出图+钉版；tool.py 升级后手动 workflow_dispatch |
 | `pdf-ocr/` | PDF OCR 适配器源码（FastAPI）：实现 RunPod MU serverless 契约（`POST /runpod/v2/{pod_id}/runsync`），转发到自托管 MinerU，让扫描件/图片型 PDF 走自己的 GPU。镜像由 `pdf-ocr-image` workflow 构建+钉版 | 手改源码，推送后自动出图+钉版 |
 
 ### firecrawl-mcp 速览（3.47+ 适配）
 
 - `docker-compose.portainer.yaml` 的 `firecrawl-mcp.command` 在启动时将 `/app` 拷到 `/tmp/app-root` 对 `dist` 打补丁后再 `exec node /tmp/app-root/dist/index.js`（2026-12-28 已从 3.37.0 适配至 **3.47+**；`WARN patch drift` 仅告警不崩溃）。
-- 环境变量 `FIRECRAWL_MCP_LIBRARY_SKILLS: "false"`（关闭 `firecrawl_save_skill` / library skills 指引），补丁同时禁用所有 cloud-only 工具：`find_tools`、`alexandria_library_*`、`save_skill`、`monitor`、`usage`（credit_usage）、`agent` / `agent_status`、`interact` / `interact_stop`、`job` / `batch`（`registerJobRunTools` + `jobToolsAvailable=false`）、`enrich` / `jobs` / `shopping` / `vault` / `creator-alerts`、`research_lookup_protein`（research-proxy 未实现 proteins 端点）。
+- 环境变量 `FIRECRAWL_MCP_LIBRARY_SKILLS: "false"`（关闭 `firecrawl_save_skill` / library skills 指引），补丁同时禁用所有 cloud-only 工具：`find_tools`、`alexandria_library_*`、`save_skill`、`monitor`、`usage`（credit_usage）、`agent` / `agent_status`、`interact` / `interact_stop`、`job` / `batch`（`registerJobRunTools` + `jobToolsAvailable=false`）、`enrich` / `jobs` / `shopping` / `vault` / `creator-alerts`。`firecrawl_research_lookup_protein` 现在由 `research-proxy` 的 UniProt 端点实现并保持启用。
 - `gov_search` 绕过 `client.http` 的 origin pinning（3.47+ 新锚点 `const search = (qs) => client.http.get(...)`，保留 3.37.0 括号平衡扫描 fallback），改用纯 `fetch` 直连 `FIRECRAWL_GOV_BASE_URL`（或默认云端免费档）。
 - 启动补丁用 `replaceAll` 向 active search schema 注入 SearXNG `!bang` 引导，清空 12 个 cloud-only 插值常量并清理 3.47 profile/tool 描述残余。
-- **实际 `tools/list` 暴露 12 个核心工具**：`firecrawl_scrape`、`firecrawl_map`、`firecrawl_search`、`firecrawl_crawl`、`firecrawl_check_crawl_status`、`firecrawl_parse`、`firecrawl_research_search_papers`、`firecrawl_research_inspect_paper`、`firecrawl_research_related_papers`、`firecrawl_research_read_paper`、`firecrawl_developer_search`、`firecrawl_gov_search`。
+- **实际 `tools/list` 暴露 13 个核心工具**：`firecrawl_scrape`、`firecrawl_map`、`firecrawl_search`、`firecrawl_crawl`、`firecrawl_check_crawl_status`、`firecrawl_parse`、`firecrawl_research_search_papers`、`firecrawl_research_inspect_paper`、`firecrawl_research_related_papers`、`firecrawl_research_read_paper`、`firecrawl_research_lookup_protein`、`firecrawl_developer_search`、`firecrawl_gov_search`。
 
 ### research-proxy 速览
 
 - **上游 `#6058` 已删除内置 `research-proxy` 路由与 `RESEARCH_PROXY_URL` 识别**。本栈仍为 api 服务配置 `RESEARCH_PROXY_URL=http://research-proxy:3100`，但现在由预加载兼容扩展 `fc-compat`（[`scripts/api-compat-preload.js`](scripts/api-compat-preload.js)）读取该变量，并在 `routers.v2` 上挂回：
-  - `/v2/search/research/papers`、`/v2/search/research/papers/:id/similar`、`/v2/search/research/papers/:id`、`/v2/search/research/github`（非 legacy，透传上游响应）
-  - `/v2/research/papers`、`/v2/research/papers/:id/similar`、`/v2/research/papers/:id`、`/v2/research/github`（legacy 别名，2xx JSON 额外追加 `snake_case` 兼容字段）
+  - `/v2/search/research/papers`、`/v2/search/research/papers/:id/similar`、`/v2/search/research/papers/:id`、`/v2/search/research/github`、`/v2/search/research/proteins`（非 legacy，透传上游响应）
+  - `/v2/research/papers`、`/v2/research/papers/:id/similar`、`/v2/research/papers/:id`、`/v2/research/github`、`/v2/research/proteins`（legacy 别名，2xx JSON 额外追加 `snake_case` 兼容字段）
   - `/v2/search/developer`、`/v2/developer/search`、`/v2/developer`（`GET` / `POST`，映射至 `/v2/code/search`）
+- `firecrawl_research_lookup_protein` 端点（`research-proxy` `/v2/research/proteins`）直连 UniProt REST：只查 reviewed Swiss-Prot，支持 accession/entry name/gene/protein name 与 `organism`（默认 9606），返回 `match: found|ambiguous|not_found`、evidence/GO/paperIds；MCP 启动 patch 不再禁用该工具。
 - `/v2/search` 的 `categories` 兼容：`developer` 由 `search.plan` hook 调 `research-proxy` `/v2/code/search` 映射结果；`research` 走上游原生 14 个学术站点过滤；`pdf` 走 `filetype:pdf`；`gov` 返回空集（`sources: []`、`routedResults: []`）；`github` 仍被拒绝并提示已移除。
 - 旧客户端 body 兼容：`POST /v2/scrape` 会剥离自托管新版已不接受的 `maxAge`（官方 MCP 3.47 也在 400 后做同样回退；这里仅忽略旧字段，不恢复缓存语义），避免 `dsh-web-firecrawl` 等旧客户端整个 scrape 400。
 - **鉴权顺序提示**：extension `routes` 挂载在 core auth 中间件之前；当前部署为 `ENV=local`/openAuth 可接受，**若未来启用 API 鉴权，需注意这些兼容路由会绕过 core auth**。

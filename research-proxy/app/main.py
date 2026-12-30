@@ -8,6 +8,7 @@ research/developer endpoints:
   GET /v2/research/papers/{id}             inspect  (5s) / read (?query=, 120s)
   GET /v2/research/papers/{id}/similar     similar  (10s)
   GET /v2/research/github                  legacy repo readme search (12s)
+  GET /v2/research/proteins                UniProtKB/Swiss-Prot lookup
   GET /v2/code/search                      developer/code search (15s)
 
 firecrawl passes our status + JSON through verbatim; errors should carry
@@ -24,7 +25,7 @@ import httpx
 from fastapi import FastAPI, Query, Request
 from fastapi.responses import JSONResponse
 
-from . import github, papers
+from . import github, papers, proteins
 
 logging.basicConfig(
     level=os.environ.get("LOG_LEVEL", "INFO"),
@@ -38,6 +39,23 @@ app = FastAPI(title="firecrawl-research-proxy", docs_url=None, redoc_url=None)
 @app.exception_handler(github.GitHubUnavailable)
 async def gh_unavailable(_req: Request, exc: github.GitHubUnavailable) -> JSONResponse:
     return JSONResponse({"detail": str(exc)}, status_code=503)
+
+
+@app.exception_handler(proteins.InvalidQuery)
+async def invalid_protein_query(_req: Request, exc: proteins.InvalidQuery) -> JSONResponse:
+    return JSONResponse(
+        {"success": False, "code": "BAD_REQUEST", "error": str(exc)},
+        status_code=400,
+    )
+
+
+@app.exception_handler(httpx.TimeoutException)
+async def upstream_timeout(_req: Request, exc: httpx.TimeoutException) -> JSONResponse:
+    log.warning("upstream timeout: %s", exc)
+    return JSONResponse(
+        {"success": False, "code": "GATEWAY_TIMEOUT", "error": "lookup timed out"},
+        status_code=504,
+    )
 
 
 @app.exception_handler(httpx.HTTPStatusError)
@@ -61,6 +79,7 @@ async def healthz() -> dict:
         "paperOptionalSources": papers.OPTIONAL_SOURCES,
         "papers": papers.PAPERS_BASE,
         "reach": papers.REACH_BASE,
+        "proteinBase": proteins.UNIPROT_BASE,
     }
 
 
@@ -127,6 +146,14 @@ async def inspect_or_read(
             status_code=404,
         )
     return JSONResponse({"success": True, "paper": meta})
+
+
+@app.get("/v2/research/proteins")
+async def lookup_protein(
+    protein: str = "",
+    organism: str | None = None,
+) -> dict:
+    return await proteins.lookup_protein(protein, organism)
 
 
 @app.get("/v2/research/github")

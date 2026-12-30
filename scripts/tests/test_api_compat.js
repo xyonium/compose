@@ -688,6 +688,55 @@ integrationDescribe("integration: research & developer routes + Express 5 + Zod"
     assert.equal(seenUrls[3], "/v2/research/github?query=firecrawl&k=7");
   });
 
+  test("maps protein lookup route and rejects invalid protein/organism queries", async () => {
+    let seen;
+    upstreamHandler = (req, res) => {
+      seen = new URL(mockUpstream.url + req.url);
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          success: true,
+          release: "2026_04",
+          match: "found",
+          protein: { accession: "Q6P087", matchedBy: "gene" },
+        }),
+      );
+    };
+
+    const r = await fetch(
+      `${apiServer.url}/v2/search/research/proteins?protein=RPUSD3&organism=Homo%20sapiens&origin=test`,
+    );
+    assert.equal(r.status, 200);
+    const body = await r.json();
+    assert.equal(body.match, "found");
+    assert.equal(seen.pathname, "/v2/research/proteins");
+    assert.equal(seen.searchParams.get("protein"), "RPUSD3");
+    assert.equal(seen.searchParams.get("organism"), "Homo sapiens");
+    assert.equal(seen.searchParams.get("origin"), "test");
+
+    let upstreamCalls = 0;
+    upstreamHandler = (_req, res) => {
+      upstreamCalls += 1;
+      res.writeHead(200).end("{}");
+    };
+    const tooLong = "x".repeat(201);
+    const badUrls = [
+      "/v2/search/research/proteins",
+      `/v2/search/research/proteins?protein=${tooLong}`,
+      "/v2/search/research/proteins?protein=RPUSD3&organism=",
+      "/v2/search/research/proteins?protein=RPUSD3&unknown=1",
+    ];
+    for (const p of badUrls) {
+      const bad = await fetch(apiServer.url + p);
+      assert.equal(bad.status, 400, `expected 400 for ${p}`);
+      const payload = await bad.json();
+      assert.equal(payload.success, false);
+      assert.equal(payload.error, "Invalid query parameters");
+      assert.ok(Array.isArray(payload.details));
+    }
+    assert.equal(upstreamCalls, 0);
+  });
+
   test("legacy /v2/research/* aliases add snake_case fields on 2xx JSON", async () => {
     upstreamHandler = (_req, res) => {
       res.writeHead(200, { "content-type": "application/json" });
@@ -771,6 +820,9 @@ integrationDescribe("integration: research & developer routes + Express 5 + Zod"
       "/v2/search/research/papers/id1?offset=0", // offset without query on inspect
       "/v2/search/research/papers/id1?query=ok&offset=-1", // negative offset
       "/v2/search/research/papers/id1/similar", // missing intent
+      "/v2/search/research/proteins", // missing protein
+      `/v2/search/research/proteins?protein=${"x".repeat(201)}`,
+      "/v2/search/research/proteins?protein=RPUSD3&organism=",
       "/v2/search/developer", // missing query
       "/v2/search/developer?query=ok&k=101",
     ];
@@ -910,7 +962,9 @@ integrationDescribe("integration: service wrapper, categories schema & search.pl
     assert.ok(paths.includes("GET /v2/search/research/papers/:id/similar"));
     assert.ok(paths.includes("GET /v2/search/research/papers/:id"));
     assert.ok(paths.includes("GET /v2/search/research/github"));
+    assert.ok(paths.includes("GET /v2/search/research/proteins"));
     assert.ok(paths.includes("GET /v2/research/papers"));
+    assert.ok(paths.includes("GET /v2/research/proteins"));
     assert.ok(paths.includes("GET /v2/search/developer"));
     assert.ok(paths.includes("POST /v2/search/developer"));
     assert.ok(paths.includes("GET /v2/developer/search"));

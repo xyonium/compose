@@ -19,6 +19,7 @@ const PAPER_INSPECT_TIMEOUT_MS = 5_000;
 const SIMILAR_PAPERS_TIMEOUT_MS = 10_000;
 const PAPER_READ_TIMEOUT_MS = 120_000;
 const GITHUB_SEARCH_TIMEOUT_MS = 12_000;
+const PROTEIN_LOOKUP_TIMEOUT_MS = 15_000;
 
 const OCR_ROLES = new Set([
   "api",
@@ -558,6 +559,12 @@ function createResearchSchemas(z) {
     ...commonQuery,
   });
 
+  const proteinLookupSchema = z.strictObject({
+    protein: z.string().trim().min(1).max(200),
+    organism: z.string().trim().min(1).optional(),
+    ...commonQuery,
+  });
+
   const starsSchema = z.coerce.number().int().nonnegative().optional();
 
   const booleanFlag = z
@@ -590,6 +597,7 @@ function createResearchSchemas(z) {
     paperSchema,
     similarPapersSchema,
     githubLegacySchema,
+    proteinLookupSchema,
     developerSearchSchema,
   };
 }
@@ -740,6 +748,19 @@ function registerCompatRoutes(routers, options = {}) {
         {
           upstreamPath: () => "/v2/research/github",
           timeoutMs: GITHUB_SEARCH_TIMEOUT_MS,
+        },
+        opts,
+      ),
+    );
+
+    v2.get(
+      `${prefix}/proteins`,
+      createResearchProxyHandler(
+        schemas.proteinLookupSchema,
+        ["protein", "organism", "origin", "integration"],
+        {
+          upstreamPath: () => "/v2/research/proteins",
+          timeoutMs: PROTEIN_LOOKUP_TIMEOUT_MS,
         },
         opts,
       ),
