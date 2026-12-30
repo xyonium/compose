@@ -913,6 +913,7 @@ services:
       MINERU_API_KEY: ${MINERU_API_KEY:-}
       MINERU_BACKEND: ${MINERU_BACKEND:-pipeline}
       MINERU_BASE_URL: ${MINERU_BASE_URL}
+      MINERU_TIER: ${MINERU_TIER:-}
     image: ${JCR_REGISTRY:-ghcr.io}${JCR_REGISTRY:+/ghcr}/xyonium/firecrawl-pdf-ocr@sha256:b569401d4ad8199dfccc8a30cfeb5cafb5f9f387d10ceac583eca75e3fa5c973
     networks:
       backend: null

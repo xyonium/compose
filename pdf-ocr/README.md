@@ -28,9 +28,12 @@ GPU 而不是付费 RunPod。
 
 ## MinerU 契约
 
-`POST $MINERU_BASE_URL/file_parse`（multipart：`files`=PDF binary；`return_md=true`、
-`backend`、`end_page_id`），响应 `results.{name}.md_content`。
-MinerU 3.x 通常同步完成；若返回 pending 状态则按 `task_id` 轮询 `/tasks/{id}` 至终结。
+优先使用 MinerU 4.x V1 任务接口：`POST /v1/tasks`（JSON：`files`、`output_formats=["default"]`、可选 `tier`/`page_range`）
+→ `PUT upload.url`（带该接口给出的 headers 与 Bearer）→ 轮询 `GET /v1/tasks/{id}` →
+下载 `result_url` 的 zip，读取 `markdown.md`。未配置 `MINERU_API_KEY` 时请求不带 Authorization；
+MinerU 开启鉴权后会 401。服务端不支持 `/v1/tasks`（404）时回退旧版
+`POST /file_parse`（multipart：`files`=PDF binary；`return_md=true`、`backend`、`end_page_id`），
+响应 `results.{name}.md_content`；旧版异步任务轮询 `/tasks/{id}`。
 
 ## 环境变量
 
@@ -51,6 +54,7 @@ MinerU 3.x 通常同步完成；若返回 pending 状态则按 `task_id` 轮询 
 | `MINERU_BASE_URL` | **无（必填）** | MinerU API 地址——真实主机名不入库，由项目 env 经 compose `${MINERU_BASE_URL}` 注入；为空则所有 OCR 请求 502（firecrawl 降级 pdf-parse），启动日志有 warning |
 | `MINERU_API_KEY` | 空 | MinerU V1 API 开启 `MINERU_API_KEY` Bearer 鉴权时必填（值同 MinerU 项目）；空则不带 Authorization，MinerU 会返回 401，OCR 降级 pdf-parse |
 | `MINERU_BACKEND` | `pipeline` | MinerU backend（pipeline / vlm-engine / hybrid-engine …） |
+| `MINERU_TIER` | 空 | 可选 MinerU 4.x PDF/image 档位（`flash` / `basic` / `standard` / `advanced`）；留空由服务端按支持顺序选默认 |
 | `MINERU_TIMEOUT_S` | `300` | 单个 MinerU 任务的硬上限（秒）；请求里的 scrapeTimeout 可进一步收紧 |
 | `LOG_LEVEL` | `INFO` | |
 

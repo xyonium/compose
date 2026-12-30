@@ -90,6 +90,7 @@
 | `RUNPOD_MU_API_KEY` / `RUNPOD_MU_POD_ID` | **由兼容预加载层读取**（不再有启动 sed）。`RUNPOD_MU_POD_ID` 默认 `local`，拼入 `${PDF_OCR_URL}/${podId}/runsync` 路径；`RUNPOD_MU_API_KEY` 若非空则发 `Bearer` 头（pdf-ocr 适配器忽略） |
 | `MINERU_BASE_URL` / `MINERU_BACKEND` | pdf-ocr 的上游：自托管 MinerU 地址与 backend（默认 `pipeline`）。`MINERU_BASE_URL` **无默认（必填）**——真实主机名不入库，由项目 env 注入；为空则 OCR 全 502 降级 pdf-parse，pdf-ocr 启动日志有 warning |
 | `MINERU_API_KEY` | pdf-ocr 调 MinerU V1 API 的 Bearer 密钥；MinerU 开启鉴权时必填（与本栈 gpu 环境 `mineru` 项目的同名变量同值）；缺失时 MinerU `/file_parse` 返回 401，OCR 降级 pdf-parse |
+| `MINERU_TIER` | 可选 MinerU 4.x PDF/image 档位（`flash` / `basic` / `standard` / `advanced`）；留空由 MinerU 服务端按可用档位选默认 |
 | `PDF_MU_V2_*` | **别配**。旧版上游 v2 影子实验变量，已无作用 |
 | `CLOUD_SERVICE` | **千万别在 MCP 上设 `true`**：虽能把 parse 工具切成 hosted 两阶段上传，但会连带开启 OAuth + SAFE_MODE，无凭据时 getClient 直接 Unauthorized，全部免 key 用法报废 |
 | `RESEARCH_PROXY_URL` | **上游 `#6058` 已不再识别该变量**；现由 API 兼容预加载扩展（`fc-compat`）读取它（compose 配为 `http://research-proxy:3100`），挂回 `/v2/search/research/*`、`/v2/research/*`（legacy）、`/v2/search/developer`、`/v2/developer*` 以及 `/v2/search` 的 `developer` category。不设则兼容路由返回 404，`developer` category 返回空结果 |

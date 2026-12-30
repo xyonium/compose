@@ -247,6 +247,9 @@ services:
       # MinerU V1 API 开启 Bearer 鉴权时必填（与 gpu 环境 mineru 项目同值）；
       # 不设则该服务收到的 MinerU /file_parse 401 → API 降级 pdf-parse。
       MINERU_API_KEY: ${MINERU_API_KEY:-}
+      # 可选：MinerU 4.x PDF/image 档位（flash/basic/standard/advanced）；
+      # 留空则按服务端支持顺序选默认档（通常 standard）。
+      MINERU_TIER: ${MINERU_TIER:-}
     networks:
       - backend
 
