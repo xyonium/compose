@@ -1049,7 +1049,7 @@ services:
       REACH_BASE_URL: ${REACH_BASE_URL:-http://mcpo:8000}
       SEMANTIC_SCHOLAR_API_KEY: ${SEMANTIC_SCHOLAR_API_KEY:-}
       UNIPROT_BASE_URL: ${UNIPROT_BASE_URL:-https://rest.uniprot.org}
-    image: ${JCR_REGISTRY:-ghcr.io}${JCR_REGISTRY:+/ghcr}/xyonium/firecrawl-research-proxy@sha256:7cfd78946c7470b72448e819de2d9bf527b061f19f3efd9c6ff84445f6dbef4f
+    image: ${JCR_REGISTRY:-ghcr.io}${JCR_REGISTRY:+/ghcr}/xyonium/firecrawl-research-proxy@sha256:9cfabe982e7b6300575b7af50a6c7fda5dd93c7adec844bba0d8260b37f1a120
     networks:
       backend: null
       reverse-proxy: null
