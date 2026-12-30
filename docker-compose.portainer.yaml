@@ -264,7 +264,7 @@ services:
   # 改代码推本分支即自动出图更新（CE 靠 compose diff 拉新镜像，无需本地 build）。
   # mcpo 容器（reach-mcp 网关）经 reverse-proxy 网络以名字 mcpo 访问。
   research-proxy:
-    image: ${JCR_REGISTRY:-ghcr.io}${JCR_REGISTRY:+/ghcr}/xyonium/firecrawl-research-proxy@sha256:9cfabe982e7b6300575b7af50a6c7fda5dd93c7adec844bba0d8260b37f1a120
+    image: ${JCR_REGISTRY:-ghcr.io}${JCR_REGISTRY:+/ghcr}/xyonium/firecrawl-research-proxy@sha256:8db4ddbb715d556b50cae9ef1f3e56191d8f3c7b0cb49b73fb821476215135e6
     container_name: firecrawl-research-proxy
     restart: unless-stopped
     environment:
