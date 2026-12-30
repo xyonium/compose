@@ -19,7 +19,7 @@
 | `scripts/sync-api-compat.py` | 确定性打包脚本：将 `scripts/api-compat-preload.js` 做 gzip(`mtime=0`)+base64 后写入/校验 `docker-compose.portainer.yaml` 的 `# BEGIN FC-COMPAT-PRELOAD` 块 | 按需维护，`--check` 必须通过 |
 | `research-proxy/` | research 上游 shim 源码（FastAPI）：桥接 papers-service（/papers/*）+ reach-mcp（/reach/read_url，mcpo）+ GitHub API + UniProt REST（/proteins），让 cloud-only 的 research papers / similar / read / protein lookup / code search 端点自托管可用。镜像由本分支的 `research-proxy-image` workflow 构建到 ghcr 并把 digest 钉回 compose | 手改源码，推送后自动出图+钉版 |
 | `papers-service/` | paper-search-mcp 的替代（FastAPI，端口 3200）：research-proxy 的 /papers/* 上游。检索直连公开学术 API（镜像构建时打进 [paper-search](https://github.com/xyonium/paper-search) 仓库 tool.py 的全部直连适配器，含 scholar 三级链），read 轻量直连，读不了 404 由 shim 落 reach-mcp。镜像由 `papers-service-image` workflow 构建+钉版 | 手改源码，推送后自动出图+钉版；tool.py 升级后手动 workflow_dispatch |
-| `pdf-ocr/` | PDF OCR 适配器源码（FastAPI）：实现 RunPod MU serverless 契约（`POST /runpod/v2/{pod_id}/runsync`），转发到自托管 MinerU，让扫描件/图片型 PDF 走自己的 GPU。镜像由 `pdf-ocr-image` workflow 构建+钉版 | 手改源码，推送后自动出图+钉版 |
+| `pdf-ocr/` | PDF/图片 OCR 适配器源码（FastAPI）：实现 RunPod MU serverless 契约（`POST /runpod/v2/{pod_id}/runsync`，PDF）与原生图片 OCR 端点（`POST /v1/ocr`，供 MCP `firecrawl_read_image` `mode: "ocr"` 调用），转发到自托管 MinerU。镜像由 `pdf-ocr-image` workflow 构建+钉版 | 手改源码，推送后自动出图+钉版 |
 
 ### firecrawl-mcp 速览（3.47+ 适配）
 
@@ -74,7 +74,8 @@
 
 - **上游 `#5300` 已删除内置 RunPod OCR 引擎（`runpodMU.js`）**；旧版“api 启动 sed 改 `runpodMU.js`”已废弃。
 - 现由预加载兼容模块 [`scripts/api-compat-preload.js`](scripts/api-compat-preload.js) 在 `process.start` 角色门控（`api` / `queue-worker` / `nuq-worker` / `nuq-fdb-worker`）下包装 `dist/src/scraper/scrapeURL/engines/pdf/pdfParse.js` 的 `scrapePDFWithParsePDF`，调用 `POST ${PDF_OCR_URL}/${RUNPOD_MU_POD_ID}/runsync`（compose 默认 `PDF_OCR_URL=http://pdf-ocr:3200/runpod/v2`），由本服务适配到 MinerU 4.x `/v1/tasks`（404 时回退 `/file_parse`）。
-- 行为边界：文本型 PDF 走原生 Rust 提取，不触发 OCR；`fast` 模式跳过 OCR 并交回原 `pdfParse`（仍抛 `PDFOCRRequiredError`）；仅处理 `0 < size <= PDF_OCR_MAX_BYTES`（默认 50 MiB，等于上游 PDF 下载/parse-upload 上限）的文件；HTTP 错误、超时（`PDF_OCR_TIMEOUT_MS`，默认 240s，且受 `scrapeTimeout` 收紧）、非 `COMPLETED` 或空 markdown 一律回退 `pdf-parse`（但 `meta.abort` 外部取消直接抛错不回退）；不做图片 OCR、无旧 GCS 缓存；临时文件由外层清理，wrapper 不删除。
+- **行为边界（PDF wrapper）**：文本型 PDF 走原生 Rust 提取，不触发 OCR；`fast` 模式跳过 OCR 并交回原 `pdfParse`（仍抛 `PDFOCRRequiredError`）；仅处理 `0 < size <= PDF_OCR_MAX_BYTES`（默认 50 MiB，等于上游 PDF 下载/parse-upload 上限）的文件；HTTP 错误、超时（`PDF_OCR_TIMEOUT_MS`，默认 240s，且受 `scrapeTimeout` 收紧）、非 `COMPLETED` 或空 markdown 一律回退 `pdf-parse`（但 `meta.abort` 外部取消直接抛错不回退）；API 兼容层不做图片 OCR、无旧 GCS 缓存；临时文件由外层清理，wrapper 不删除。
+- **图片 OCR（`POST /v1/ocr`）**：接收原始 PNG/JPEG/WebP/GIF 字节（上限 `IMAGE_OCR_MAX_BYTES`，默认 `10485760` 即 10 MiB，与 MCP 对齐；可选 `?timeout_ms=`），按魔数识别格式后转发 MinerU，返回 `{markdown, empty, mime_type, api}`（失败返回 4xx/502 `{error}`）。供 `firecrawl-mcp` 的 `firecrawl_read_image`（`mode: "ocr"`）通过内网 `backend` 调用，无 API 兼容层改动。
 - 细节见 `pdf-ocr/README.md`
 
 ## 环境变量：超越上游文档的实战理解
@@ -96,7 +97,10 @@
 | `CLOUD_SERVICE` | **千万别在 MCP 上设 `true`**：虽能把 parse 工具切成 hosted 两阶段上传，但会连带开启 OAuth + SAFE_MODE，无凭据时 getClient 直接 Unauthorized，全部免 key 用法报废 |
 | `RESEARCH_PROXY_URL` | **上游 `#6058` 已不再识别该变量**；现由 API 兼容预加载扩展（`fc-compat`）读取它（compose 配为 `http://research-proxy:3100`），挂回 `/v2/search/research/*`、`/v2/research/*`（legacy）、`/v2/search/developer`、`/v2/developer*` 以及 `/v2/search` 的 `developer` category。不设则兼容路由返回 404，`developer` category 返回空结果 |
 | `FIRECRAWL_MCP_LIBRARY_SKILLS` | 可选（MCP 3.47+ 开关）；本栈 compose 默认设为 `"false"`，关闭 `firecrawl_save_skill` 与 library skills 指引 |
-| `FIRECRAWL_READ_IMAGE_MAX_BYTES` | `firecrawl_read_image` 返回图片的字节上限（compose 默认 `10485760` 即 10 MiB）；超过会报错并建议换小图或调高（大图仍建议客户端降采样）；该工具只返回原图，不 OCR |
+| `FIRECRAWL_READ_IMAGE_MAX_BYTES` | `firecrawl_read_image` 读取图片的字节上限（compose 默认 `10485760` 即 10 MiB，同时适用于 `mode: "image"` 和 `mode: "ocr"`）；超过会报错并建议换小图或调高 |
+| `FIRECRAWL_IMAGE_OCR_URL` | `firecrawl_read_image` 在 `mode: "ocr"` 下调用的图片 OCR 后端端点（compose 默认 `http://pdf-ocr:3200/v1/ocr`，同在 `backend` 网络；MCP 无需 MinerU 凭据）。置空或缺失时 `mode: "ocr"` 报错 |
+| `FIRECRAWL_IMAGE_OCR_TIMEOUT_MS` | `firecrawl_read_image` 在 `mode: "ocr"` 下请求 `pdf-ocr` `/v1/ocr` 的超时上限毫秒数（compose 默认 `120000`，同时作为 `?timeout_ms=` 传入） |
+| `IMAGE_OCR_MAX_BYTES` | `pdf-ocr` 服务 `POST /v1/ocr` 接受的原始图片字节上限（compose 默认 `10485760` 即 10 MiB，与 `FIRECRAWL_READ_IMAGE_MAX_BYTES` 对齐）；超限返回 413 |
 | `USE_GO_MARKDOWN_PARSER` | 上游默认**关闭**、SELF_HOST 文档完全没提。本栈默认 `true`：HTML→Markdown 走镜像内的 Go 解析器（koffi `.async` → libuv 线程池），**不占 Node 主事件循环**。不设则回落纯 JS Turndown，在 api 进程内同步跑，3 MB 级大表页实测 100% CPU 卡死数分钟，把整个 `:3002`（含 `/v2/search`）带死 |
 | `FIRECRAWL_MCP_ALLOWED_HOSTS` | mcp 服务的 FastMCP Host 白名单（DNS-rebinding 防护）。默认只放行 `localhost`/`127.0.0.1`/`[::1]`，`HOST=0.0.0.0` 属通配会被跳过。**必须填对外域名**（本栈用 `${FIRECRAWL_DOMAIN}`），否则经 traefik 的所有 MCP 调用 403 `Forbidden: Host ... is not allowed`。别图省事写 `*` |
 
@@ -104,7 +108,7 @@
 
 - **categories 路由行为（2026-12-28 兼容层现状）**：`/v2/search` 的 `research` 走上游原生 14 个学术站点过滤，`pdf` 走 `filetype:pdf`；`developer` 由 `fc-compat` 的 `search.plan` hook 调 `research-proxy` `/v2/code/search` 映射结果（上游失败或未设时安全回空）；`gov` 在 `/v2/search` 里由兼容层返回空集（独立 `firecrawl_gov_search` 工具走云端/rotator）；`github` 会被 schema 拒绝并提示已移除
 - **MCP 法律检索引导**：MCP 3.47 启动 patch 已把 `firecrawl_search` 的 `categories` 收窄为 `research`/`pdf`/`developer`（schema enum 不再含 `gov`），法律/法规问题只引导 `firecrawl_gov_search`；直接调 API 传 `categories:["gov"]` 仍返回空集
-- **MCP 图片读取引导**：`firecrawl_scrape` 明确声明只返回文本/图片 URL，不返回图片像素、不做 OCR；需要看图片时先取图片 URL，再调用 `firecrawl_read_image`（返回标准 MCP image content block，支持 PNG/JPEG/WebP/GIF，默认上限 `FIRECRAWL_READ_IMAGE_MAX_BYTES=10485760`）。当前未提供图片 OCR；`firecrawl_read_image` 不返回 OCR 文本。
+- **MCP 图片读取与 OCR 引导**：`firecrawl_scrape` 明确声明只返回文本/图片 URL，不返回图片像素、不做 OCR；需要看图片或识别图片文字时先取图片 URL，再调用 `firecrawl_read_image`（支持 PNG/JPEG/WebP/GIF，默认上限 `FIRECRAWL_READ_IMAGE_MAX_BYTES=10485760`）。`mode` 可选：默认 `"image"` 返回标准 MCP image content block；`"ocr"` 将原始图片字节 POST 至 `pdf-ocr` 的 `POST /v1/ocr`（`FIRECRAWL_IMAGE_OCR_URL`），仅返回提取的 Markdown 文本 block（不返回图片 block）。无 API 兼容层改动，工具总数仍为 14。
 - **PDF 管线顺序**：firecrawl-rs（Rust，文本型 PDF 零配置）→ OCR wrapper（`fc-compat` 包装 `scrapePDFWithParsePDF`，调用 `pdf-ocr`→MinerU；仅 `mode !== "fast"` 且 `≤50MiB`，由 `PDF_OCR_MAX_BYTES` 配置）→ pdf-parse（纯 JS 兜底，总在）。任一级失败自动降级下一级（`meta.abort` 除外）
 - **MCP 的 parse 工具**：local 模式下 `filePath` 在 **MCP 容器**文件系统上解析，客户端本地路径必 ENOENT。
   工具描述已注入 REMOTE PARSE NOTE 引导 agent 改用 HTTP multipart `POST /v2/parse`；

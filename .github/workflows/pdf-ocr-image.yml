@@ -40,6 +40,12 @@ jobs:
 
       - uses: docker/setup-buildx-action@v3
 
+      - name: Run pdf-ocr tests
+        run: |
+          python3 -m venv /tmp/pdf-ocr-venv
+          /tmp/pdf-ocr-venv/bin/pip install -q -r pdf-ocr/requirements.txt pytest
+          /tmp/pdf-ocr-venv/bin/python -m pytest pdf-ocr/tests -q
+
       - name: Build and push
         uses: docker/build-push-action@v5
         with:
