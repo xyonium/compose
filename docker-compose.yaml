@@ -914,7 +914,7 @@ services:
       MINERU_BACKEND: ${MINERU_BACKEND:-pipeline}
       MINERU_BASE_URL: ${MINERU_BASE_URL}
       MINERU_TIER: ${MINERU_TIER:-}
-    image: ${JCR_REGISTRY:-ghcr.io}${JCR_REGISTRY:+/ghcr}/xyonium/firecrawl-pdf-ocr@sha256:b569401d4ad8199dfccc8a30cfeb5cafb5f9f387d10ceac583eca75e3fa5c973
+    image: ${JCR_REGISTRY:-ghcr.io}${JCR_REGISTRY:+/ghcr}/xyonium/firecrawl-pdf-ocr@sha256:e96d4360f80d07534eaff6a35006740f856b6501fc3de217f76710ee004a686f
     networks:
       backend: null
     restart: unless-stopped
