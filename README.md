@@ -275,13 +275,13 @@ compose 用本分支的 `docker-compose.yaml`（预合并单文件）；变量�
    `nuq-postgres` / `firecrawl-mcp-server`）按 ghcr 原名解析 digest，纯字面替换写回
    `${JCR_REGISTRY:-…}${JCR_REGISTRY:+…}/...` 模板行（`...@sha256:...`）。`workflow_dispatch` 的 `pin_mode`
    输入：`latest`（默认，解析上游最新——即升级通道）/ `keep`（保留旧产物里的 digest，
-   用于不升级只验证合并的受控运行）。3 个自研服务镜像不在此处钉——由本分支各自的
+   用于不升级只验证合并的受控运行）。4 个自研服务镜像不在此处钉——由本分支各自的
    build workflow 钉版。
    钉 digest 后镜像更新变成 compose 文件的 diff：新 digest → 文件变化 → 平台重建拉新镜像，
    digest 历史留在 git 里可回滚。
    redis / rabbitmq / foundationdb 是稳定第三方镜像，刻意保持浮动 tag 不钉。
 4. 校验合并结果：反向断言（不得出现 certresolver/真实域名）+ 关键配置哨兵 +
-   python 结构 smoke（YAML 解析 + 7 个钉版镜像 + env 模板保留），
+   python 结构 smoke（YAML 解析 + 8 个钉版镜像 + env 模板保留），
    再加仓库级 leakage gate（真实域名/标识串残留即失败），通过且有变化才提交推送
 
 上游若做了与 override 不兼容的改动（比如删除/重命名某个 service），Action 会**失败并通知**，
