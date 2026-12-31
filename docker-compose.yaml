@@ -157,7 +157,7 @@ services:
       MAX_QUEUE_DEPTH: ${BROWSER_MAX_QUEUE_DEPTH:-4}
       MAX_SCREENSHOTS: ${BROWSER_MAX_SCREENSHOTS:-3}
       MAX_TOTAL_IMAGE_BYTES: ${BROWSER_MAX_TOTAL_IMAGE_BYTES:-4000000}
-    image: ${JCR_REGISTRY:-ghcr.io}${JCR_REGISTRY:+/ghcr}/xyonium/firecrawl-browser-sidecar:latest
+    image: ${JCR_REGISTRY:-ghcr.io}${JCR_REGISTRY:+/ghcr}/xyonium/firecrawl-browser-sidecar@sha256:6865576029b41ce85f3563dffbfdcd4fcd68b8dc2f780110cdd8d99e84da61d3
     init: true
     mem_limit: 2g
     networks:
