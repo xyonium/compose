@@ -20,6 +20,7 @@
 | `research-proxy/` | research 上游 shim 源码（FastAPI）：桥接 papers-service（/papers/*）+ reach-mcp（/reach/read_url，mcpo）+ GitHub API + UniProt REST（/proteins），让 cloud-only 的 research papers / similar / read / protein lookup / code search 端点自托管可用。镜像由本分支的 `research-proxy-image` workflow 构建到 ghcr 并把 digest 钉回 compose | 手改源码，推送后自动出图+钉版 |
 | `papers-service/` | paper-search-mcp 的替代（FastAPI，端口 3200）：research-proxy 的 /papers/* 上游。检索直连公开学术 API（镜像构建时打进 [paper-search](https://github.com/xyonium/paper-search) 仓库 tool.py 的全部直连适配器，含 scholar 三级链），read 轻量直连，读不了 404 由 shim 落 reach-mcp。镜像由 `papers-service-image` workflow 构建+钉版 | 手改源码，推送后自动出图+钉版；tool.py 升级后手动 workflow_dispatch |
 | `pdf-ocr/` | PDF/图片 OCR 适配器源码（FastAPI）：实现 RunPod MU serverless 契约（`POST /runpod/v2/{pod_id}/runsync`，PDF）与原生图片 OCR 端点（`POST /v1/ocr`，供 MCP `firecrawl_read_image` `mode: "ocr"` 调用），转发到自托管 MinerU。镜像由 `pdf-ocr-image` workflow 构建+钉版 | 手改源码，推送后自动出图+钉版 |
+| `browser-sidecar/` | 供 MCP `firecrawl_browser` 的内部浏览器 sidecar（FastAPI + Playwright + 真实 Google Chrome + Xvfb + 本地 SSRF 校验代理）：`POST /v1/browse` 支持 wait/scroll/click/press/screenshot，返回文本 + MCP image block。仅 `backend` 网络、无公开端口。镜像由 `browser-sidecar-image` workflow 构建+钉版 | 手改源码，推送后自动出图+钉版 |
 
 ### firecrawl-mcp 速览（3.47+ 适配）
 
@@ -27,7 +28,8 @@
 - 环境变量 `FIRECRAWL_MCP_LIBRARY_SKILLS: "false"`（关闭 `firecrawl_save_skill` / library skills 指引），补丁同时禁用所有 cloud-only 工具：`find_tools`、`alexandria_library_*`、`save_skill`、`monitor`、`usage`（credit_usage）、`agent` / `agent_status`、`interact` / `interact_stop`、`job` / `batch`（`registerJobRunTools` + `jobToolsAvailable=false`）、`enrich` / `jobs` / `shopping` / `vault` / `creator-alerts`。`firecrawl_research_lookup_protein` 现在由 `research-proxy` 的 UniProt 端点实现并保持启用。
 - `gov_search` 绕过 `client.http` 的 origin pinning（3.47+ 新锚点 `const search = (qs) => client.http.get(...)`，保留 3.37.0 括号平衡扫描 fallback），改用纯 `fetch` 直连 `FIRECRAWL_GOV_BASE_URL`（或默认云端免费档）。
 - 启动补丁用 `replaceAll` 向 active search schema 注入 SearXNG `!bang` 引导，清空 12 个 cloud-only 插值常量并清理 3.47 profile/tool 描述残余。
-- **实际 `tools/list` 暴露 14 个核心工具**：`firecrawl_scrape`、`firecrawl_map`、`firecrawl_search`、`firecrawl_crawl`、`firecrawl_check_crawl_status`、`firecrawl_parse`、`firecrawl_read_image`、`firecrawl_research_search_papers`、`firecrawl_research_inspect_paper`、`firecrawl_research_related_papers`、`firecrawl_research_read_paper`、`firecrawl_research_lookup_protein`、`firecrawl_developer_search`、`firecrawl_gov_search`。
+- **实际 `tools/list` 暴露 15 个核心工具**：`firecrawl_scrape`、`firecrawl_map`、`firecrawl_search`、`firecrawl_crawl`、`firecrawl_check_crawl_status`、`firecrawl_parse`、`firecrawl_read_image`、`firecrawl_browser`、`firecrawl_research_search_papers`、`firecrawl_research_inspect_paper`、`firecrawl_research_related_papers`、`firecrawl_research_read_paper`、`firecrawl_research_lookup_protein`、`firecrawl_developer_search`、`firecrawl_gov_search`。
+- `firecrawl_browser` 是独立工具，不改变 `firecrawl_scrape` 的 actions/screenshot 语义（后者仍受 Fire Engine 限制）；它调用本栈 `browser-sidecar`，默认 vanilla Playwright + 真实 Chrome，支持 wait/scroll/click/press/screenshot，返回文本 + MCP image block。
 
 ### research-proxy 速览
 
@@ -70,6 +72,16 @@
 - SearXNG 的引擎启停、海外 `1091`/国内 `1081` 出口分流和 `contact_url` 都在宿主机
   配置文件里维护，本仓库只负责服务定义与网络
 
+### browser-sidecar 速览
+
+- `firecrawl_browser` 通过 `FIRECRAWL_BROWSER_URL`（默认 `http://browser-sidecar:3200/v1/browse`）调用本栈内部服务；它不改变 `firecrawl_scrape`，也不依赖 Fire Engine。
+- 引擎：vanilla Playwright + **真实 Google Chrome**（`channel="chrome"`，Xvfb headed），fresh context/请求；不默认 Patchright/Camoucat；后续可加可选引擎。
+- 安全：仅 `backend` 网络、无 ports；拒绝非 http(s)、凭据 URL、单段主机名、内部后缀和非 80/443 端口（可配）；Chrome 通过容器内 `127.0.0.1` 校验 HTTP/CONNECT 代理，DNS 解析后拒绝私网/元数据/回环/保留地址，防 DNS rebinding；无 JS eval / 文件上传 / 下载。
+- 支持：`wait`、`scroll`、`click`（CSS/文本/ARIA role）、`press`、`screenshot`（JPEG 默认，最多 3 张/次）；默认动作是一张 viewport 截图；上限 10 actions、timeout 5–60s。
+- 限制：仅主 frame；无任意 JavaScript eval；无文件上传/下载；无跨请求 session；不做 iframe piercing。
+- 部署前确认：`firecrawl.savorcare.com` 的 `/mcp` 当前无鉴权，暴露交互式浏览器工具前应确认是否有上游网络鉴权/限流，否则建议先加 Traefik auth 或 IP 限制。
+- 细节见 `browser-sidecar/README.md`
+
 ### pdf-ocr 速览
 
 - **上游 `#5300` 已删除内置 RunPod OCR 引擎（`runpodMU.js`）**；旧版“api 启动 sed 改 `runpodMU.js`”已废弃。
@@ -100,6 +112,10 @@
 | `FIRECRAWL_READ_IMAGE_MAX_BYTES` | `firecrawl_read_image` 读取图片的字节上限（compose 默认 `10485760` 即 10 MiB，同时适用于 `mode: "image"` 和 `mode: "ocr"`）；超过会报错并建议换小图或调高 |
 | `FIRECRAWL_IMAGE_OCR_URL` | `firecrawl_read_image` 在 `mode: "ocr"` 下调用的图片 OCR 后端端点（compose 默认 `http://pdf-ocr:3200/v1/ocr`，同在 `backend` 网络；MCP 无需 MinerU 凭据）。置空或缺失时 `mode: "ocr"` 报错 |
 | `FIRECRAWL_IMAGE_OCR_TIMEOUT_MS` | `firecrawl_read_image` 在 `mode: "ocr"` 下请求 `pdf-ocr` `/v1/ocr` 的超时上限毫秒数（compose 默认 `120000`，同时作为 `?timeout_ms=` 传入） |
+| `FIRECRAWL_BROWSER_URL` | `firecrawl_browser` 调用的浏览器 sidecar 端点（compose 默认 `http://browser-sidecar:3200/v1/browse`，仅 `backend` 网络）；置空则该工具报未配置 |
+| `FIRECRAWL_BROWSER_TIMEOUT_MS` | MCP 侧调用 `firecrawl_browser` 的 HTTP 超时上限毫秒数（compose 默认 `90000`，实际取 `max(配置, timeout_ms+5000)` 并封顶 90s） |
+| `BROWSER_MAX_CONCURRENT_BROWSES` / `BROWSER_MAX_QUEUE_DEPTH` | sidecar 并发浏览器与等待队列上限（compose 默认 `2` / `4`）；满队列返回 503 |
+| `BROWSER_ALLOWED_PORTS` | sidecar+SSRF 代理允许的目标端口（compose 默认 `80,443`）；调大前先评估内网暴露面 |
 | `IMAGE_OCR_MAX_BYTES` | `pdf-ocr` 服务 `POST /v1/ocr` 接受的原始图片字节上限（compose 默认 `10485760` 即 10 MiB，与 `FIRECRAWL_READ_IMAGE_MAX_BYTES` 对齐）；超限返回 413 |
 | `USE_GO_MARKDOWN_PARSER` | 上游默认**关闭**、SELF_HOST 文档完全没提。本栈默认 `true`：HTML→Markdown 走镜像内的 Go 解析器（koffi `.async` → libuv 线程池），**不占 Node 主事件循环**。不设则回落纯 JS Turndown，在 api 进程内同步跑，3 MB 级大表页实测 100% CPU 卡死数分钟，把整个 `:3002`（含 `/v2/search`）带死 |
 | `FIRECRAWL_MCP_ALLOWED_HOSTS` | mcp 服务的 FastMCP Host 白名单（DNS-rebinding 防护）。默认只放行 `localhost`/`127.0.0.1`/`[::1]`，`HOST=0.0.0.0` 属通配会被跳过。**必须填对外域名**（本栈用 `${FIRECRAWL_DOMAIN}`），否则经 traefik 的所有 MCP 调用 403 `Forbidden: Host ... is not allowed`。别图省事写 `*` |
@@ -108,7 +124,7 @@
 
 - **categories 路由行为（2026-12-28 兼容层现状）**：`/v2/search` 的 `research` 走上游原生 14 个学术站点过滤，`pdf` 走 `filetype:pdf`；`developer` 由 `fc-compat` 的 `search.plan` hook 调 `research-proxy` `/v2/code/search` 映射结果（上游失败或未设时安全回空）；`gov` 在 `/v2/search` 里由兼容层返回空集（独立 `firecrawl_gov_search` 工具走云端/rotator）；`github` 会被 schema 拒绝并提示已移除
 - **MCP 法律检索引导**：MCP 3.47 启动 patch 已把 `firecrawl_search` 的 `categories` 收窄为 `research`/`pdf`/`developer`（schema enum 不再含 `gov`），法律/法规问题只引导 `firecrawl_gov_search`；直接调 API 传 `categories:["gov"]` 仍返回空集
-- **MCP 图片读取与 OCR 引导**：`firecrawl_scrape` 明确声明只返回文本/图片 URL，不返回图片像素、不做 OCR；需要看图片或识别图片文字时先取图片 URL，再调用 `firecrawl_read_image`（支持 PNG/JPEG/WebP/GIF，默认上限 `FIRECRAWL_READ_IMAGE_MAX_BYTES=10485760`）。`mode` 可选：默认 `"image"` 返回标准 MCP image content block；`"ocr"` 将原始图片字节 POST 至 `pdf-ocr` 的 `POST /v1/ocr`（`FIRECRAWL_IMAGE_OCR_URL`），仅返回提取的 Markdown 文本 block（不返回图片 block）。无 API 兼容层改动，工具总数仍为 14。
+- **MCP 图片读取与 OCR 引导**：`firecrawl_scrape` 明确声明只返回文本/图片 URL，不返回图片像素、不做 OCR；需要看图片或识别图片文字时先取图片 URL，再调用 `firecrawl_read_image`（支持 PNG/JPEG/WebP/GIF，默认上限 `FIRECRAWL_READ_IMAGE_MAX_BYTES=10485760`）。`mode` 可选：默认 `"image"` 返回标准 MCP image content block；`"ocr"` 将原始图片字节 POST 至 `pdf-ocr` 的 `POST /v1/ocr`（`FIRECRAWL_IMAGE_OCR_URL`），仅返回提取的 Markdown 文本 block（不返回图片 block）。无 API 兼容层改动；`firecrawl_browser` 为独立工具，工具总数为 15。
 - **PDF 管线顺序**：firecrawl-rs（Rust，文本型 PDF 零配置）→ OCR wrapper（`fc-compat` 包装 `scrapePDFWithParsePDF`，调用 `pdf-ocr`→MinerU；仅 `mode !== "fast"` 且 `≤50MiB`，由 `PDF_OCR_MAX_BYTES` 配置）→ pdf-parse（纯 JS 兜底，总在）。任一级失败自动降级下一级（`meta.abort` 除外）
 - **MCP 的 parse 工具**：local 模式下 `filePath` 在 **MCP 容器**文件系统上解析，客户端本地路径必 ENOENT。
   工具描述已注入 REMOTE PARSE NOTE 引导 agent 改用 HTTP multipart `POST /v2/parse`；

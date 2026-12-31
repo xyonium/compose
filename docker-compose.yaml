@@ -144,6 +144,27 @@ services:
         target: /var/fdb
         type: volume
         volume: {}
+  browser-sidecar:
+    container_name: firecrawl-browser-sidecar
+    cpus: 2
+    environment:
+      ALLOWED_PORTS: ${BROWSER_ALLOWED_PORTS:-80,443}
+      BROWSER_TIMEOUT_MS: ${BROWSER_TIMEOUT_MS:-60000}
+      CHROME_NO_SANDBOX: ${BROWSER_CHROME_NO_SANDBOX:-true}
+      MAX_CONCURRENT_BROWSES: ${BROWSER_MAX_CONCURRENT_BROWSES:-2}
+      MAX_FULL_PAGE_HEIGHT: ${BROWSER_MAX_FULL_PAGE_HEIGHT:-10000}
+      MAX_IMAGE_BYTES: ${BROWSER_MAX_IMAGE_BYTES:-1500000}
+      MAX_QUEUE_DEPTH: ${BROWSER_MAX_QUEUE_DEPTH:-4}
+      MAX_SCREENSHOTS: ${BROWSER_MAX_SCREENSHOTS:-3}
+      MAX_TOTAL_IMAGE_BYTES: ${BROWSER_MAX_TOTAL_IMAGE_BYTES:-4000000}
+    image: ${JCR_REGISTRY:-ghcr.io}${JCR_REGISTRY:+/ghcr}/xyonium/firecrawl-browser-sidecar:latest
+    init: true
+    mem_limit: 2g
+    networks:
+      backend: null
+    pids_limit: 512
+    restart: unless-stopped
+    shm_size: 1g
   firecrawl-mcp:
     command:
       - |
@@ -192,6 +213,175 @@ services:
 
         const cleanDesc = "LLM-based cleaning pass that removes residual boilerplate (cookie banners, ads, social widgets, breadcrumbs, comments) that onlyMainContent misses. Preserves headings, lists, tables, code blocks, links. Can combine with onlyMainContent. Auto-skipped (preserving original) if content exceeds model token limit. Recommended to enable for complex structured websites when speed is not critical. If the returned content is unexpectedly short or seems to be missing key content, try disabling this option and re-scraping.";
         const imageToolCode = "  server.addTool({\n    name: \"firecrawl_read_image\",\n    annotations: {\n      title: \"Firecrawl read image\",\n      readOnlyHint: true,\n      openWorldHint: true,\n      destructiveHint: false\n    },\n    description: \"Read one direct image URL. mode: \\\"image\\\" (default) returns the original image as an MCP image content block; mode: \\\"ocr\\\" sends the image bytes to the OCR backend and returns extracted Markdown text without an image block. firecrawl_scrape returns text and image URLs, not image pixels and not OCR; use firecrawl_scrape with formats: [\\\"images\\\"] or a Markdown image link to discover an image URL, then call this tool on that image URL. Accepts direct http(s) image URLs that return PNG, JPEG, WebP, or GIF; not web pages.\",\n    parameters: z.object({\n      url: z.string().trim().min(1).describe(\"Direct http(s) image URL (PNG, JPEG, WebP, or GIF), obtained from firecrawl_scrape image links or formats: [\\\"images\\\"]. Do not pass a web page URL.\"),\n      mode: z.enum([\"image\", \"ocr\"]).optional().describe(\"Output mode: \\\"image\\\" (default) returns the original image as an MCP image content block; \\\"ocr\\\" extracts Markdown text via the OCR backend and returns text only (no image block).\")\n    }),\n    execute: async (args2, { session, client: mcpClient }) => {\n      const url = String(args2.url).trim();\n      const mode = args2.mode === \"ocr\" ? \"ocr\" : \"image\";\n      let parsed;\n      try {\n        parsed = new URL(url);\n      } catch {\n        throw new UserError2(\"firecrawl_read_image requires a valid http(s) URL.\");\n      }\n      if (parsed.protocol !== \"http:\" && parsed.protocol !== \"https:\") {\n        throw new UserError2(\"firecrawl_read_image requires an http(s) image URL.\");\n      }\n      const origin = requestOrigin(mcpClient, session);\n      const client = getClient(session);\n      const data = await client.scrape(url, { formats: [\"rawBase64\"], origin });\n      const rawInput = typeof data?.rawBase64 === \"string\" ? data.rawBase64 : \"\";\n      const raw = rawInput.replace(/\\s+/g, \"\");\n      if (!raw) {\n        throw new UserError2(\"firecrawl_read_image received no image bytes. Pass a direct image URL, not a web page URL.\");\n      }\n      const bytes = Buffer.from(raw, \"base64\");\n      if (bytes.length === 0) {\n        throw new UserError2(\"firecrawl_read_image received invalid image data.\");\n      }\n      const contentType = String(data?.metadata?.contentType || \"\").split(\";\")[0].trim().toLowerCase();\n      const sig = bytes.subarray(0, 12).toString(\"latin1\");\n      let mimeType = \"\";\n      if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) mimeType = \"image/png\";\n      else if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) mimeType = \"image/jpeg\";\n      else if (sig.startsWith(\"GIF87a\") || sig.startsWith(\"GIF89a\")) mimeType = \"image/gif\";\n      else if (sig.startsWith(\"RIFF\") && sig.slice(8, 12) === \"WEBP\") mimeType = \"image/webp\";\n      else if (contentType === \"image/png\" || contentType === \"image/jpeg\" || contentType === \"image/webp\" || contentType === \"image/gif\") mimeType = contentType;\n      if (!mimeType) {\n        throw new UserError2(\"firecrawl_read_image only returns PNG, JPEG, WebP, or GIF images; this URL returned \" + (contentType || \"an unsupported content type\") + \".\");\n      }\n      const configured = Number(process.env.FIRECRAWL_READ_IMAGE_MAX_BYTES || 10485760);\n      const maxBytes = Number.isFinite(configured) && configured > 0 ? configured : 10485760;\n      if (bytes.length > maxBytes) {\n        throw new UserError2(\"The image is \" + bytes.length + \" bytes, over the \" + maxBytes + \"-byte limit for firecrawl_read_image. Use a smaller image or set FIRECRAWL_READ_IMAGE_MAX_BYTES.\");\n      }\n      if (mode === \"ocr\") {\n        const ocrUrlRaw = String(process.env.FIRECRAWL_IMAGE_OCR_URL || \"\").trim();\n        if (!ocrUrlRaw) {\n          throw new UserError2(\"firecrawl_read_image mode: \\\"ocr\\\" is not configured (FIRECRAWL_IMAGE_OCR_URL is empty). Use mode: \\\"image\\\" or configure FIRECRAWL_IMAGE_OCR_URL.\");\n        }\n        let ocrEndpoint;\n        try {\n          ocrEndpoint = new URL(ocrUrlRaw);\n        } catch {\n          throw new UserError2(\"FIRECRAWL_IMAGE_OCR_URL is not a valid http(s) URL.\");\n        }\n        if (ocrEndpoint.protocol !== \"http:\" && ocrEndpoint.protocol !== \"https:\") {\n          throw new UserError2(\"FIRECRAWL_IMAGE_OCR_URL must use http or https.\");\n        }\n        const configuredTimeout = Number(process.env.FIRECRAWL_IMAGE_OCR_TIMEOUT_MS || 120000);\n        const timeoutMs = Number.isFinite(configuredTimeout) && configuredTimeout > 0 ? Math.min(Math.round(configuredTimeout), 600000) : 120000;\n        ocrEndpoint.searchParams.set(\"timeout_ms\", String(timeoutMs));\n        let resp;\n        try {\n          resp = await fetch(ocrEndpoint.toString(), {\n            method: \"POST\",\n            headers: { \"Content-Type\": mimeType },\n            body: bytes,\n            signal: AbortSignal.timeout(timeoutMs)\n          });\n        } catch (err) {\n          const name = String(err?.name || \"\");\n          if (name === \"TimeoutError\" || name === \"AbortError\") {\n            throw new UserError2(\"firecrawl_read_image OCR timed out after \" + timeoutMs + \" ms. Retry later or use mode: \\\"image\\\".\");\n          }\n          const msg = String(err?.message || err).slice(0, 300);\n          throw new UserError2(\"firecrawl_read_image OCR request failed: \" + msg + \". Retry later or use mode: \\\"image\\\".\");\n        }\n        const bodyText = await resp.text();\n        let payload = null;\n        try {\n          payload = bodyText ? JSON.parse(bodyText) : null;\n        } catch {\n          payload = null;\n        }\n        if (!resp.ok) {\n          const detailRaw = payload && typeof payload === \"object\" && typeof payload.error === \"string\"\n            ? payload.error\n            : bodyText;\n          const detail = String(detailRaw || \"\").trim().slice(0, 300);\n          throw new UserError2(\"firecrawl_read_image OCR failed with HTTP \" + resp.status + (detail ? \": \" + detail : \".\"));\n        }\n        if (!payload || typeof payload !== \"object\" || Array.isArray(payload) || typeof payload.markdown !== \"string\") {\n          throw new UserError2(\"firecrawl_read_image OCR returned invalid JSON response.\");\n        }\n        const markdown = payload.markdown.trim();\n        if (!markdown) {\n          return {\n            content: [\n              { type: \"text\", text: \"OCR: \" + url + \" (\" + mimeType + \", \" + bytes.length + \" bytes)\\n\\nNo readable text was detected in this image. Try mode: \\\"image\\\" to inspect the original image directly.\" }\n            ]\n          };\n        }\n        return {\n          content: [\n            { type: \"text\", text: \"OCR: \" + url + \" (\" + mimeType + \", \" + bytes.length + \" bytes)\\n\\n\" + markdown }\n          ]\n        };\n      }\n      const clean = bytes.toString(\"base64\");\n      return {\n        content: [\n          { type: \"text\", text: \"Image: \" + url + \" (\" + mimeType + \", \" + bytes.length + \" bytes). The image content block follows.\" },\n          { type: \"image\", data: clean, mimeType }\n        ]\n      };\n    }\n  });";
+        const browserToolCode = String.raw`
+          server.addTool({
+            name: "firecrawl_browser",
+            annotations: {
+              title: "Firecrawl browser",
+              readOnlyHint: false,
+              destructiveHint: false,
+              openWorldHint: true
+            },
+            description: "Navigate one http(s) URL in real Google Chrome, perform optional UI actions in order, and return a text summary plus MCP image content blocks for screenshots. This tool is independent from firecrawl_scrape. Use firecrawl_scrape for page text or Markdown; use firecrawl_browser when you need visual screenshots, clicking, scrolling, waiting, or pressing keys. Default action: one viewport screenshot. Supported actions: wait, scroll, click, press, screenshot. Max 10 actions; max 3 screenshots; timeout_ms 5000-60000. No arbitrary JavaScript evaluation, file upload, downloads, or iframe targeting. Do not use this for bulk extraction: firecrawl_scrape is faster and returns cleaner text.",
+            parameters: z.object({
+              url: z.string().trim().min(1).describe("Direct http(s) URL to open in a fresh isolated browser context."),
+              actions: z.array(z.union([
+                z.object({
+                  type: z.literal("wait"),
+                  ms: z.number().int().min(100).max(15000).optional().describe("Wait duration in milliseconds."),
+                  selector: z.string().min(1).max(500).optional().describe("Optional CSS selector to wait for."),
+                  state: z.enum(["visible", "attached", "hidden"]).optional().describe("Wait state for selector; default visible.")
+                }),
+                z.object({
+                  type: z.literal("scroll"),
+                  direction: z.enum(["down", "up"]).optional().describe("Scroll direction; default down."),
+                  amount: z.number().int().min(100).max(5000).optional().describe("Pixels to scroll; default 800."),
+                  to: z.enum(["top", "bottom"]).optional().describe("Jump to top or bottom instead of a relative amount."),
+                  selector: z.string().min(1).max(500).optional().describe("Optional CSS selector for an inner scroll container.")
+                }),
+                z.object({
+                  type: z.literal("click"),
+                  selector: z.string().min(1).max(500).optional().describe("CSS selector for the element to click."),
+                  text: z.string().min(1).max(200).optional().describe("Visible text locator."),
+                  role: z.string().min(1).max(64).optional().describe("ARIA role locator."),
+                  name: z.string().min(1).max(200).optional().describe("Accessible name for role locator."),
+                  nth: z.number().int().min(0).max(100).optional().describe("Zero-based index when multiple elements match.")
+                }),
+                z.object({
+                  type: z.literal("press"),
+                  key: z.enum(["Escape", "PageDown", "PageUp", "ArrowDown", "ArrowUp", "Tab", "Home", "End"]).describe("Key to press.")
+                }),
+                z.object({
+                  type: z.literal("screenshot"),
+                  full_page: z.boolean().optional().describe("Capture full page (bounded in height); default false."),
+                  selector: z.string().min(1).max(500).optional().describe("Optional CSS selector to capture."),
+                  format: z.enum(["jpeg", "png"]).optional().describe("Image format; default jpeg.")
+                })
+              ])).max(10).optional().describe("Ordered browser actions. Omit to take one viewport screenshot."),
+              viewport: z.union([
+                z.literal("desktop"),
+                z.literal("mobile"),
+                z.object({
+                  width: z.number().int().min(320).max(1920),
+                  height: z.number().int().min(320).max(1200)
+                })
+              ]).optional().describe("Viewport preset (desktop 1280x800 default, mobile 390x844) or explicit size."),
+              timeout_ms: z.number().int().min(5000).max(60000).optional().describe("Overall browse timeout; default 30000."),
+              include_elements: z.boolean().optional().describe("Include up to 30 visible interactive element hints.")
+            }),
+            execute: async (args2) => {
+              const endpointRaw = String(process.env.FIRECRAWL_BROWSER_URL || "").trim();
+              if (!endpointRaw) {
+                throw new UserError2("firecrawl_browser is not configured: FIRECRAWL_BROWSER_URL is empty in firecrawl-mcp.");
+              }
+              let endpoint;
+              try {
+                endpoint = new URL(endpointRaw);
+              } catch {
+                throw new UserError2("FIRECRAWL_BROWSER_URL is not a valid http(s) URL.");
+              }
+              if (endpoint.protocol !== "http:" && endpoint.protocol !== "https:") {
+                throw new UserError2("FIRECRAWL_BROWSER_URL must use http or https.");
+              }
+              const timeoutMs = Number.isFinite(Number(args2.timeout_ms)) ? Number(args2.timeout_ms) : 30000;
+              const configuredTimeout = Number(process.env.FIRECRAWL_BROWSER_TIMEOUT_MS || 90000);
+              const fetchTimeout = Number.isFinite(configuredTimeout) && configuredTimeout > 0
+                ? Math.min(Math.max(configuredTimeout, timeoutMs + 5000), 90000)
+                : 90000;
+              const requestBody = { url: args2.url };
+              if (args2.actions !== undefined) requestBody.actions = args2.actions;
+              if (args2.viewport !== undefined) requestBody.viewport = args2.viewport;
+              if (args2.timeout_ms !== undefined) requestBody.timeout_ms = args2.timeout_ms;
+              if (args2.include_elements !== undefined) requestBody.include_elements = args2.include_elements;
+              let resp;
+              try {
+                resp = await fetch(endpoint.toString(), {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify(requestBody),
+                  signal: AbortSignal.timeout(fetchTimeout)
+                });
+              } catch (err) {
+                const name = String(err && err.name || "");
+                if (name === "TimeoutError" || name === "AbortError") {
+                  throw new UserError2("firecrawl_browser timed out after " + fetchTimeout + " ms. Retry with a smaller timeout or simpler page.");
+                }
+                const msg = String(err && err.message || err).slice(0, 300);
+                throw new UserError2("firecrawl_browser request failed: " + msg);
+              }
+              let bodyText = "";
+              try {
+                bodyText = await resp.text();
+              } catch (err) {
+                throw new UserError2("firecrawl_browser could not read the response body.");
+              }
+              let payload = null;
+              try {
+                payload = bodyText ? JSON.parse(bodyText) : null;
+              } catch {
+                payload = null;
+              }
+              if (!resp.ok) {
+                let detail = "";
+                if (payload && typeof payload === "object") {
+                  detail = payload.error_message || payload.error_code || (typeof payload.detail === "string" ? payload.detail : "") || "";
+                }
+                if (!detail) detail = bodyText;
+                detail = String(detail || "").trim().slice(0, 400);
+                throw new UserError2("firecrawl_browser failed with HTTP " + resp.status + (detail ? ": " + detail : "."));
+              }
+              if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+                throw new UserError2("firecrawl_browser returned an invalid JSON response.");
+              }
+              const lines = [];
+              lines.push("Browser result: " + (payload.final_url || args2.url));
+              if (payload.title) lines.push("Title: " + String(payload.title));
+              if (payload.status !== null && payload.status !== undefined) lines.push("HTTP status: " + payload.status);
+              lines.push("Outcome: " + (payload.ok ? "ok" : "partial or failed"));
+              if (!payload.ok && payload.error_code) {
+                lines.push("Error: " + payload.error_code + (payload.error_message ? " - " + payload.error_message : ""));
+              }
+              if (payload.scroll_y !== undefined || payload.scroll_height !== undefined) {
+                lines.push("Scroll: y=" + (payload.scroll_y !== undefined ? payload.scroll_y : 0) + ", height=" + (payload.scroll_height !== undefined ? payload.scroll_height : 0));
+              }
+              if (Array.isArray(payload.steps) && payload.steps.length) {
+                lines.push("Steps:");
+                for (const step of payload.steps) {
+                  let line = "- " + String(step.index) + " " + String(step.type) + ": " + (step.ok ? "ok" : "failed");
+                  if (step.error_code) line += " (" + step.error_code + ")";
+                  if (step.error_message) line += " - " + String(step.error_message);
+                  if (step.duration_ms !== undefined) line += " [" + step.duration_ms + " ms]";
+                  lines.push(line);
+                }
+              }
+              if (Array.isArray(payload.dialogs) && payload.dialogs.length) {
+                lines.push("Dialogs dismissed: " + payload.dialogs.join(" | "));
+              }
+              if (payload.text_excerpt) {
+                lines.push("Visible text excerpt:");
+                lines.push(String(payload.text_excerpt));
+              }
+              if (Array.isArray(payload.elements) && payload.elements.length) {
+                lines.push("Interactive elements:");
+                for (const el of payload.elements) {
+                  let line = "- " + String(el.role || el.tag || "element") + ": " + String(el.name || "");
+                  if (el.selector) line += " [" + String(el.selector) + "]";
+                  lines.push(line);
+                }
+              }
+              const images = Array.isArray(payload.images) ? payload.images : [];
+              if (images.length) {
+                lines.push("Screenshots: " + images.length + " image content block(s) follow.");
+              }
+              const content = [{ type: "text", text: lines.join("\n") }];
+              for (const image of images) {
+                if (!image || typeof image.data_base64 !== "string" || typeof image.mime_type !== "string") continue;
+                content.push({ type: "image", data: image.data_base64, mimeType: image.mime_type });
+              }
+              return { content };
+            }
+          });
+        `;
 
         // 2026-12-28: adapt to firecrawl-mcp 3.47.0+. Disables cloud-only
         // tool suites (findTools/dedicatedAlexandria, jobRun/batch, enrich,
@@ -706,6 +896,16 @@ services:
               c = c.replace("When the user needs a PDF or Office document itself", "firecrawl_scrape returns text and image URLs only: it does not return image pixels and it does not OCR. Images on a page are returned as links, or as URLs via formats: [\"images\"]; to read an image or extract text via OCR, call firecrawl_read_image with its URL (mode: \"image\" by default, or mode: \"ocr\" for Markdown text without an image block). When the user needs a PDF or Office document itself");
               modified = true; logs.push("scrape-image-guidance");
             }
+
+            // 15o. Add firecrawl_browser standalone tool and browser guidance.
+            if (!c.includes("name: \"firecrawl_browser\"") && c.includes("  registerGovTools(server, getClient);")) {
+              c = c.replace("  registerGovTools(server, getClient);", "  registerGovTools(server, getClient);\n" + browserToolCode);
+              modified = true; logs.push("browser-tool");
+            }
+            if (!c.includes("firecrawl_browser for visual") && c.includes("When the user needs a PDF or Office document itself")) {
+              c = c.replace("When the user needs a PDF or Office document itself", "Use firecrawl_browser for visual screenshots or interactive UI actions (wait, scroll, click, press, screenshot); firecrawl_scrape does not support browser actions or screenshot output. When the user needs a PDF or Office document itself");
+              modified = true; logs.push("scrape-browser-guidance");
+            }
             if (!c.includes("firecrawl_read_image for one image URL (mode: \"image\" or \"ocr\")") && c.includes("including firecrawl_map for site URL discovery, firecrawl_gov_search for US government legal and regulatory sources, firecrawl_research_* for papers and proteins, and firecrawl_developer_search")) {
               c = c.replace("including firecrawl_map for site URL discovery, firecrawl_gov_search for US government legal and regulatory sources, firecrawl_research_* for papers and proteins, and firecrawl_developer_search", "including firecrawl_map for site URL discovery, firecrawl_gov_search for US government legal and regulatory sources, firecrawl_research_* for papers and proteins, firecrawl_read_image for one image URL (mode: \"image\" or \"ocr\"), and firecrawl_developer_search");
               modified = true; logs.push("keyless-read-image-guidance");
@@ -788,6 +988,8 @@ services:
             if (!/server\.addTool\(\s*\{\s*name:\s*[\x22\x27]firecrawl_read_image[\x22\x27]/.test(c)) warnings.push("firecrawl_read_image tool missing in " + f);
             if (!c.includes("mode: z.enum([\"image\", \"ocr\"])")) warnings.push("firecrawl_read_image mode enum missing in " + f);
             if (!c.includes("FIRECRAWL_IMAGE_OCR_URL")) warnings.push("firecrawl_read_image OCR env missing in " + f);
+            if (!/server\.addTool\(\s*\{\s*name:\s*[\x22\x27]firecrawl_browser[\x22\x27]/.test(c)) warnings.push("firecrawl_browser tool missing in " + f);
+            if (!c.includes("FIRECRAWL_BROWSER_URL")) warnings.push("firecrawl_browser env missing in " + f);
             if (c.includes("Scrape one URL") && (!c.includes("does not return image pixels") || !c.includes("mode: \"ocr\""))) warnings.push("scrape image/OCR guidance missing in " + f);
             if (c.includes("firecrawl_search") && !c.includes("**SearXNG !bang:**")) warnings.push("!bang missing in " + f);
           }
@@ -801,6 +1003,8 @@ services:
       - -c
     environment:
       FIRECRAWL_API_URL: http://api:3002
+      FIRECRAWL_BROWSER_TIMEOUT_MS: ${FIRECRAWL_BROWSER_TIMEOUT_MS:-90000}
+      FIRECRAWL_BROWSER_URL: ${FIRECRAWL_BROWSER_URL:-http://browser-sidecar:3200/v1/browse}
       FIRECRAWL_DOMAIN: ${FIRECRAWL_DOMAIN}
       FIRECRAWL_GOV_BASE_URL: ${FIRECRAWL_GOV_BASE_URL}
       FIRECRAWL_IMAGE_OCR_TIMEOUT_MS: ${FIRECRAWL_IMAGE_OCR_TIMEOUT_MS:-120000}
@@ -888,7 +1092,7 @@ services:
     image: ${JCR_REGISTRY:-docker.io}${JCR_REGISTRY:+/docker}/foundationdb/foundationdb:7.3.63
     networks:
       backend: null
-    restart: "no"
+    restart: 'no'
     volumes:
       - source: fdb-cluster-file
         target: /var/fdb

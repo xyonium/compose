@@ -1,0 +1,9 @@
+# Runtime dependencies (pinned to versions verified in local test venv)
+fastapi==0.170.8
+uvicorn[standard]==0.58.0
+pydantic==2.14.4
+playwright==1.66.1
+
+# Test / healthcheck dependencies
+httpx==0.29.0
+pytest==9.2.0

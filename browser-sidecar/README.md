@@ -1,0 +1,131 @@
+# browser-sidecar (v1)
+
+Internal-only HTTP service providing hardened, SSRF-safe real Google Chrome browsing for Firecrawl MCP (the thin `firecrawl_browser` MCP wrapper is integrated separately).
+
+## Architecture
+
+- **Runtime**: Python 3.12 + FastAPI + uvicorn + vanilla Playwright.
+- **Browser engine**: Real Google Chrome (`channel="chrome"`, `headless=False`) running under a persistent `Xvfb` display inside the container.
+  - Why Chrome + Xvfb instead of bundled Chromium / Patchright / Camoucat?
+    - Real Google Chrome avoids headless-shell quirks and matches standard desktop rendering/font metrics with CJK font support.
+    - No third-party browser forks or patched automation runtimes are required.
+    - There is **no silent fallback** to bundled Chromium: if real Chrome or `DISPLAY` is missing, the sidecar fails clearly with `503 browser_unavailable`.
+- **Engine abstraction**: `BrowserEngine` / `BrowserSession` protocols live in `app/browser.py` so additional engines could be added later without changing the API or SSRF layers (only `PlaywrightChromeEngine` is implemented in v1).
+- **Internal-only**: No host ports are exposed by the image; configure Docker network membership and `shm_size` (e.g., `1gb` or `2gb`) in Compose.
+
+## HTTP API
+
+### `GET /healthz`
+
+Returns service and browser lifecycle status **without** launching Chrome:
+
+```json
+{
+  "ok": true,
+  "engine": "playwright+chrome",
+  "browser_version": "131.0.6778.0",
+  "state": "ready",
+  "display_available": true,
+  "chrome_available": true,
+  "proxy_running": true,
+  "active_browses": 0,
+  "queued_browses": 0,
+  "error": null
+}
+```
+
+### `POST /v1/browse`
+
+Strict Pydantic v2 schema (`extra="forbid"`). Additional/unknown properties return HTTP `422`.
+
+Request body:
+
+- `url` (string, required): `http://` or `https://` URL. SSRF/policy violations return HTTP `400`.
+- `actions` (array, optional, default `[{"type": "screenshot"}]`, max `10`, max `3` screenshots):
+  - `wait`: `{"type": "wait", "ms": 100..15000, "selector": "<css>", "state": "visible"|"attached"|"hidden"}` (requires `ms` or `selector`; `state` defaults to `"visible"`; capped at 15s).
+  - `scroll`: `{"type": "scroll", "direction": "down"|"up", "amount": 100..5000, "to": "top"|"bottom", "selector": "<css>"}` (defaults to `direction="down", amount=800`; `to` cannot be combined with `direction`/`amount`).
+  - `click`: `{"type": "click", "selector": "<css>", "text": "<str>", "role": "<aria-role>", "name": "<str>", "nth": 0..100}` (requires at least one of `selector`, `text`, or `role`; never uses `force=True`; fails fast on 0 matches or ambiguous multi-match without `nth`, returning candidate count).
+  - `press`: `{"type": "press", "key": "Escape"|"PageDown"|"PageUp"|"ArrowDown"|"ArrowUp"|"Tab"|"Home"|"End"}`.
+  - `screenshot`: `{"type": "screenshot", "full_page": false, "selector": "<css>", "format": "jpeg"|"png"}` (JPEG quality `80`; retries JPEG quality `60` on oversize; caps `full_page` height at `10000px` with `truncated: true`; cannot combine `full_page: true` with `selector`).
+- `viewport` (optional, default `"desktop"`): `"desktop"` (`1280x800`), `"mobile"` (`390x844`), or `{"width": 320..1920, "height": 320..1200}`.
+- `timeout_ms` (optional int, default `30000`): values outside `5000..60000` are **rejected** with HTTP `422`. Runtime timeout is further bounded by `BROWSER_TIMEOUT_MS`.
+- `include_elements` (optional bool, default `false`): include up to `30` compact visible interactive elements (`role`, `name`, `tag`, safe CSS `selector`, optional `type`/`href`).
+
+Response status codes:
+
+- `200`: Browse completed (`ok: true`) OR navigation/action partial failure (`ok: false`, with `error_code`, `error_message`, prior `steps`, prior `images`, and best-effort `text_excerpt`).
+- `400`: Blocked/invalid URL (`scheme_not_allowed`, `credentials_not_allowed`, `port_not_allowed`, `blocked_host`, `blocked_ip`, `invalid_url`).
+- `422`: Schema validation error (extra field, out-of-bounds integer, bad selector engine, >10 actions, >3 screenshots, invalid key/role).
+- `503`: Concurrency queue full (`queue_full`) or Chrome unavailable (`browser_unavailable`).
+- `500`: Unexpected internal error (generic JSON error; no stack traces or secrets).
+
+## Security Design
+
+1. **URL & Selector Validation (`app/security.py`)**:
+   - Allows only `http` and `https`. Rejects embedded credentials, single-label hostnames (`api`, `redis`), internal suffixes (`.local`, `.internal`, `.localhost`, `.home.arpa`, `.localdomain`), obfuscated IP literals (decimal/hex/octal/short IPv4), and ports outside `ALLOWED_PORTS` (default `80,443`).
+   - Rejects custom Playwright selector engines (`js=`, `react=`, `text=`, `xpath=`, `css=`, `role=`, `internal:`, `//`, `>>`) and non-standard pseudo-selectors (`:has-text`, `:text`, `:nth-match`, etc.). Runtime CSS locators are explicitly prefixed with `css=`.
+
+2. **In-Container Validating SSRF Proxy (`app/ssrf_proxy.py`)**:
+   - Binds strictly to `127.0.0.1` on an OS-assigned ephemeral port. Callers cannot specify a proxy.
+   - Chrome launches with `--proxy-server=http://127.0.0.1:<port>` and `--proxy-bypass-list=<-loopback>` (plus `--disable-quic` and `--force-webrtc-ip-handling-policy=disable_non_proxied_udp`).
+   - For every `HTTP`, `CONNECT` (HTTPS/WSS), and redirect/subresource request, the proxy validates host/port rules, resolves DNS once, rejects the request if **any** returned IP is non-public (loopback, RFC1918, link-local/cloud metadata, CGNAT `100.64.0.0/10`, ULA, multicast, reserved, documentation, NAT64/6to4/Teredo, IPv4-mapped IPv6), and connects directly to the validated IP literal to prevent DNS rebinding.
+   - Non-upgrade HTTP requests force `Connection: close` to eliminate cross-host connection reuse.
+
+3. **Context Hardening & Lifecycle (`app/browser.py`)**:
+   - Fresh ephemeral `BrowserContext` per request (no shared cookies/storage).
+   - `service_workers="block"`, `accept_downloads=False`, downloads canceled immediately.
+   - Context route guard acts as defense-in-depth (aborts `file://`, `chrome://`, `ftp://`, disallowed `http(s)` targets, and non-`http(s)`/`about:` top-level navigations).
+   - JS dialogs are auto-dismissed and recorded (bounded).
+   - At most `1` popup page is permitted; extra popups are closed immediately, and all popups/contexts are closed in a timeout-guarded `finally`.
+   - Navigation uses `domcontentloaded` + bounded `load` wait (never `networkidle`).
+   - Concurrency is capped by `MAX_CONCURRENT_BROWSES` and `MAX_QUEUE_DEPTH`.
+
+## Environment Variables
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `PORT` | `3200` | Listen port inside the container |
+| `MAX_CONCURRENT_BROWSES` | `2` | Maximum simultaneous browse sessions |
+| `MAX_QUEUE_DEPTH` | `4` | Maximum queued requests before `503 queue_full` |
+| `ALLOWED_PORTS` | `80,443` | Comma-separated destination TCP ports |
+| `BROWSER_TIMEOUT_MS` | `60000` | Server-side hard ceiling for request timeout |
+| `MAX_SCREENSHOTS` | `3` | Maximum screenshots per request |
+| `MAX_IMAGE_BYTES` | `1500000` | Maximum bytes per screenshot |
+| `MAX_TOTAL_IMAGE_BYTES` | `4000000` | Maximum total screenshot bytes per request |
+| `MAX_FULL_PAGE_HEIGHT` | `10000` | Height cap (px) for `full_page` screenshots |
+| `MAX_TEXT_EXCERPT_BYTES` | `6144` | Max UTF-8 bytes for `text_excerpt` |
+| `MAX_ELEMENTS` | `30` | Max interactive elements returned when `include_elements=true` |
+| `CHROME_NO_SANDBOX` | `true` | Pass `--no-sandbox` / `--disable-setuid-sandbox` for container isolation |
+| `DISPLAY` | `:99` | X11 display started by `entrypoint.sh` |
+| `XVFB_SCREEN` | `1280x800x24` | Xvfb virtual screen geometry |
+
+## Docker Build
+
+```bash
+docker build -t firecrawl-browser-sidecar ./browser-sidecar
+```
+
+The image runs as non-root user `browser` under `tini` + `entrypoint.sh` (persistent Xvfb + uvicorn). Mount appropriate `shm_size` (e.g., `1gb`) when deploying via Compose.
+
+## Testing
+
+Unit and contract tests (no Chrome required):
+
+```bash
+/tmp/browser-sidecar-venv/bin/python -m pytest browser-sidecar/tests -q
+```
+
+Real Chrome integration tests (requires real Google Chrome and an active `DISPLAY`/Xvfb):
+
+```bash
+RUN_BROWSER_TESTS=1 /tmp/browser-sidecar-venv/bin/python -m pytest browser-sidecar/tests -q
+```
+
+## Limitations (v1)
+
+- Main frame only (no iframe targeting).
+- No arbitrary JavaScript evaluation action.
+- No file uploads or file downloads (downloads are canceled).
+- No cookie/session persistence across requests.
+- No typing/form fill action in v1 (`wait`, `scroll`, `click`, `press`, `screenshot` only).
+- No fallback to bundled Chromium if real Google Chrome is unavailable.
