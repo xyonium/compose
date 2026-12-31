@@ -79,7 +79,7 @@
 - 安全：仅 `backend` 网络、无 ports；拒绝非 http(s)、凭据 URL、单段主机名、内部后缀和非 80/443 端口（可配）；Chrome 通过容器内 `127.0.0.1` 校验 HTTP/CONNECT 代理，DNS 解析后拒绝私网/元数据/回环/保留地址，防 DNS rebinding；无 JS eval / 文件上传 / 下载。
 - 支持：`wait`、`scroll`、`click`（CSS/文本/ARIA role）、`press`、`screenshot`（JPEG 默认，最多 3 张/次）；默认动作是一张 viewport 截图；上限 10 actions、timeout 5–60s。
 - 限制：仅主 frame；无任意 JavaScript eval；无文件上传/下载；无跨请求 session；不做 iframe piercing。
-- 部署前确认：`firecrawl.savorcare.com` 的 `/mcp` 当前无鉴权，暴露交互式浏览器工具前应确认是否有上游网络鉴权/限流，否则建议先加 Traefik auth 或 IP 限制。
+- 部署前确认：`${FIRECRAWL_DOMAIN}` 的 `/mcp` 当前无鉴权，暴露交互式浏览器工具前应确认是否有上游网络鉴权/限流，否则建议先加 Traefik auth 或 IP 限制。
 - 细节见 `browser-sidecar/README.md`
 
 ### pdf-ocr 速览
