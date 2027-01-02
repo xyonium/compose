@@ -30,6 +30,7 @@
 - 启动补丁用 `replaceAll` 向 active search schema 注入 SearXNG `!bang` 引导，清空 12 个 cloud-only 插值常量并清理 3.47 profile/tool 描述残余。
 - **实际 `tools/list` 暴露 15 个核心工具**：`firecrawl_scrape`、`firecrawl_map`、`firecrawl_search`、`firecrawl_crawl`、`firecrawl_check_crawl_status`、`firecrawl_parse`、`firecrawl_read_image`、`firecrawl_browser`、`firecrawl_research_search_papers`、`firecrawl_research_inspect_paper`、`firecrawl_research_related_papers`、`firecrawl_research_read_paper`、`firecrawl_research_lookup_protein`、`firecrawl_developer_search`、`firecrawl_gov_search`。
 - `firecrawl_browser` 是独立工具，不改变 `firecrawl_scrape` 的 actions/screenshot 语义（后者仍受 Fire Engine 限制）；它调用本栈 `browser-sidecar`，默认 vanilla Playwright + 真实 Chrome，支持 wait/scroll/click/press/screenshot，返回文本 + MCP image block。
+- 启动 patch 同时把 `firecrawl_browser` 的使用条件注入 MCP server-level instructions（普通文本用 `firecrawl_scrape`，截图/交互用 `firecrawl_browser`），并移除 `firecrawl_scrape` 描述里自托管不支持的 `screenshots` 字样。
 
 ### research-proxy 速览
 

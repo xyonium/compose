@@ -910,6 +910,25 @@ services:
               c = c.replace("including firecrawl_map for site URL discovery, firecrawl_gov_search for US government legal and regulatory sources, firecrawl_research_* for papers and proteins, and firecrawl_developer_search", "including firecrawl_map for site URL discovery, firecrawl_gov_search for US government legal and regulatory sources, firecrawl_research_* for papers and proteins, firecrawl_read_image for one image URL (mode: \"image\" or \"ocr\"), and firecrawl_developer_search");
               modified = true; logs.push("keyless-read-image-guidance");
             }
+            // 15p. Add browser guidance to server-level instructions and remove the
+            // contradictory upstream "screenshots" claim from scrape description.
+            if (!c.includes("firecrawl_browser for screenshots or interactive browser actions")) {
+              c = c.replace(
+                "firecrawl_scrape retrieves one supplied page.",
+                "firecrawl_scrape retrieves one supplied page. Use firecrawl_browser for screenshots or interactive browser actions (wait, scroll, click, press, screenshot); firecrawl_scrape does not support browser actions or screenshot output."
+              );
+              c = c.replace(
+                "firecrawl_scrape retrieves one supplied page, and firecrawl_map lists a site's URLs without content.",
+                "firecrawl_scrape retrieves one supplied page, and firecrawl_map lists a site's URLs without content. Use firecrawl_browser for screenshots or interactive browser actions (wait, scroll, click, press, screenshot); firecrawl_scrape does not support browser actions or screenshot output."
+              );
+              modified = true; logs.push("browser-instructions");
+            }
+            const escapedBacktick = "\\" + backtick;
+            const screenshotClaim = "captured " + escapedBacktick + "network" + escapedBacktick + " responses, screenshots or branding data";
+            if (c.includes(screenshotClaim)) {
+              c = c.replaceAll(screenshotClaim, "captured " + escapedBacktick + "network" + escapedBacktick + " responses or branding data");
+              modified = true; logs.push("scrape-screenshot-claim");
+            }
             if (!c.includes("To read an image URL or extract its text via OCR, call firecrawl_read_image") && c.includes("For programming questions, firecrawl_developer_search")) {
               c = c.replace("For programming questions, firecrawl_developer_search", "To read an image URL or extract its text via OCR, call firecrawl_read_image (mode: \"image\" or \"ocr\"). For programming questions, firecrawl_developer_search");
               modified = true; logs.push("full-read-image-guidance");
@@ -990,6 +1009,8 @@ services:
             if (!c.includes("FIRECRAWL_IMAGE_OCR_URL")) warnings.push("firecrawl_read_image OCR env missing in " + f);
             if (!/server\.addTool\(\s*\{\s*name:\s*[\x22\x27]firecrawl_browser[\x22\x27]/.test(c)) warnings.push("firecrawl_browser tool missing in " + f);
             if (!c.includes("FIRECRAWL_BROWSER_URL")) warnings.push("firecrawl_browser env missing in " + f);
+            if (!c.includes("firecrawl_browser for screenshots or interactive browser actions")) warnings.push("browser instruction guidance missing in " + f);
+            if (c.includes("screenshots or branding data")) warnings.push("scrape screenshot claim remains in " + f);
             if (c.includes("Scrape one URL") && (!c.includes("does not return image pixels") || !c.includes("mode: \"ocr\""))) warnings.push("scrape image/OCR guidance missing in " + f);
             if (c.includes("firecrawl_search") && !c.includes("**SearXNG !bang:**")) warnings.push("!bang missing in " + f);
           }
