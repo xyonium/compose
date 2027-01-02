@@ -291,7 +291,7 @@ services:
   # 独立镜像/容器，避免与 Chrome 的 playwright 版本冲突并隔离 OOM/升级风险。
   # 默认不主动启动浏览器；空闲自动关闭，按需占用内存。
   browser-camoucat:
-    image: ${JCR_REGISTRY:-ghcr.io}${JCR_REGISTRY:+/ghcr}/xyonium/firecrawl-browser-camoucat:latest
+    image: ${JCR_REGISTRY:-ghcr.io}${JCR_REGISTRY:+/ghcr}/xyonium/firecrawl-browser-camoucat@sha256:64354949163b0a91f503e3f9cb59668322a9a7e210196140d13b4ebf0e807c5c
     container_name: firecrawl-browser-camoucat
     restart: unless-stopped
     init: true
