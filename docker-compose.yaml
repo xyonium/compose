@@ -193,7 +193,7 @@ services:
       MAX_SCREENSHOTS: ${BROWSER_MAX_SCREENSHOTS:-3}
       MAX_TEXT_FULL_BYTES: ${BROWSER_MAX_TEXT_FULL_BYTES:-24576}
       MAX_TOTAL_IMAGE_BYTES: ${BROWSER_MAX_TOTAL_IMAGE_BYTES:-4000000}
-    image: ${JCR_REGISTRY:-ghcr.io}${JCR_REGISTRY:+/ghcr}/xyonium/firecrawl-browser-sidecar@sha256:8864daf79cb5fa11f94faa4ddd7c1463bad5e9db9cbe866980412e2a4efdd4bf
+    image: ${JCR_REGISTRY:-ghcr.io}${JCR_REGISTRY:+/ghcr}/xyonium/firecrawl-browser-sidecar@sha256:4bdf4754ad70eb6a6ac21895052dadcd92f2e80ff0664624dec05c66d8a70f41
     init: true
     mem_limit: 2g
     networks:

@@ -262,7 +262,7 @@ services:
   # 供 MCP 的 firecrawl_browser 工具执行 wait/scroll/click/press/screenshot。
   # 仅 backend 网络、无公开端口；镜像由 browser-sidecar-image workflow 构建并钉 digest。
   browser-sidecar:
-    image: ${JCR_REGISTRY:-ghcr.io}${JCR_REGISTRY:+/ghcr}/xyonium/firecrawl-browser-sidecar@sha256:8864daf79cb5fa11f94faa4ddd7c1463bad5e9db9cbe866980412e2a4efdd4bf
+    image: ${JCR_REGISTRY:-ghcr.io}${JCR_REGISTRY:+/ghcr}/xyonium/firecrawl-browser-sidecar@sha256:4bdf4754ad70eb6a6ac21895052dadcd92f2e80ff0664624dec05c66d8a70f41
     container_name: firecrawl-browser-sidecar
     restart: unless-stopped
     init: true
