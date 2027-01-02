@@ -1124,8 +1124,8 @@ services:
                 "firecrawl_scrape retrieves one supplied page. Use firecrawl_browser for screenshots or interactive browser actions (wait, scroll, click, press, screenshot); firecrawl_scrape does not support browser actions or screenshot output."
               );
               c = c.replace(
-                "firecrawl_scrape retrieves one supplied page, and firecrawl_map lists a site's URLs without content.",
-                "firecrawl_scrape retrieves one supplied page, and firecrawl_map lists a site's URLs without content. Use firecrawl_browser for screenshots or interactive browser actions (wait, scroll, click, press, screenshot); firecrawl_scrape does not support browser actions or screenshot output."
+                "firecrawl_scrape retrieves one supplied page, and firecrawl_map",
+                "firecrawl_scrape retrieves one supplied page. Use firecrawl_browser for screenshots or interactive browser actions (wait, scroll, click, press, screenshot); firecrawl_scrape does not support browser actions or screenshot output. Also firecrawl_map"
               );
               modified = true; logs.push("browser-instructions");
             }
