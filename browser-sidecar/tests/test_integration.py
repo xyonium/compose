@@ -119,3 +119,108 @@ def test_real_chrome_browse_and_ssrf(fixture_server: int):
             await proxy.stop()
 
     asyncio.run(run())
+
+
+def test_real_chrome_idle_shutdown_and_relaunch(fixture_server: int):
+    from app.browser import BrowserManager, PlaywrightChromeEngine
+    from app.config import Settings
+    from app.schemas import BrowseRequest
+    from app.ssrf_proxy import SSRFProxy
+
+    async def run():
+        async def allow_fixture_dns(host: str, port: int):
+            return ["127.0.0.1"]
+
+        settings = Settings(
+            allowed_ports=frozenset({fixture_server}),
+            idle_shutdown_seconds=1,
+            max_requests_per_launch=0,
+            max_rss_mb=0,
+        )
+        proxy = SSRFProxy(
+            allowed_ports=settings.allowed_ports,
+            resolver=allow_fixture_dns,
+            ip_checker=lambda ip: str(ip) == "127.0.0.1",
+        )
+        await proxy.start()
+        engine = PlaywrightChromeEngine(settings=settings)
+        manager = BrowserManager(
+            settings=settings,
+            engine=engine,
+            proxy_url_provider=lambda: f"http://127.0.0.1:{proxy.port}",
+            idle_poll_interval_s=0.1,
+        )
+        manager.start_background_tasks()
+        try:
+            url = f"http://fixture.example.test:{fixture_server}/"
+            res1 = await manager.browse(BrowseRequest(url=url, actions=[]))
+            assert res1.ok is True
+            assert manager.health(proxy_running=True).state == "ready"
+
+            await asyncio.sleep(1.5)
+            h_idle = manager.health(proxy_running=True)
+            assert h_idle.state == "idle"
+            assert h_idle.ok is True
+            assert h_idle.idle_shutdowns >= 1
+            assert engine.is_connected() is False
+
+            res2 = await manager.browse(BrowseRequest(url=url, actions=[]))
+            assert res2.ok is True
+            assert manager.health(proxy_running=True).state == "ready"
+            assert manager.health(proxy_running=True).total_requests == 2
+        finally:
+            await manager.shutdown()
+            await proxy.stop()
+
+    asyncio.run(run())
+
+
+def test_real_chrome_request_count_recycle(fixture_server: int):
+    from app.browser import BrowserManager, PlaywrightChromeEngine
+    from app.config import Settings
+    from app.schemas import BrowseRequest
+    from app.ssrf_proxy import SSRFProxy
+
+    async def run():
+        async def allow_fixture_dns(host: str, port: int):
+            return ["127.0.0.1"]
+
+        settings = Settings(
+            allowed_ports=frozenset({fixture_server}),
+            idle_shutdown_seconds=0,
+            max_requests_per_launch=1,
+            max_rss_mb=0,
+        )
+        proxy = SSRFProxy(
+            allowed_ports=settings.allowed_ports,
+            resolver=allow_fixture_dns,
+            ip_checker=lambda ip: str(ip) == "127.0.0.1",
+        )
+        await proxy.start()
+        engine = PlaywrightChromeEngine(settings=settings)
+        manager = BrowserManager(
+            settings=settings,
+            engine=engine,
+            proxy_url_provider=lambda: f"http://127.0.0.1:{proxy.port}",
+        )
+        try:
+            url = f"http://fixture.example.test:{fixture_server}/"
+            res1 = await manager.browse(BrowseRequest(url=url, actions=[]))
+            assert res1.ok is True
+            h1 = manager.health(proxy_running=True)
+            assert h1.state == "idle"
+            assert h1.ok is True
+            assert h1.recycles == 1
+            assert h1.requests_since_launch == 0
+            assert engine.is_connected() is False
+
+            res2 = await manager.browse(BrowseRequest(url=url, actions=[]))
+            assert res2.ok is True
+            h2 = manager.health(proxy_running=True)
+            assert h2.recycles == 2
+            assert h2.total_requests == 2
+        finally:
+            await manager.shutdown()
+            await proxy.stop()
+
+    asyncio.run(run())

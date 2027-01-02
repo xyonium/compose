@@ -26,6 +26,19 @@ def _parse_int(value: str | None, default: int, *, minimum: int, maximum: int) -
     return parsed
 
 
+_ALLOWED_BROWSER_ENGINES = frozenset({"chrome"})
+
+
+def _parse_browser_engine(value: str | None, default: str = "chrome") -> str:
+    if value is None or value.strip() == "":
+        return default
+    normalized = value.strip().lower()
+    if normalized not in _ALLOWED_BROWSER_ENGINES:
+        allowed = ", ".join(sorted(_ALLOWED_BROWSER_ENGINES))
+        raise ValueError(f"Unsupported BROWSER_ENGINE {value!r}; allowed values: {allowed}")
+    return normalized
+
+
 def _parse_ports(value: str | None, default: frozenset[int]) -> frozenset[int]:
     if value is None or value.strip() == "":
         return default
@@ -58,7 +71,19 @@ class Settings:
     max_elements: int = 30
     chrome_no_sandbox: bool = True
     chrome_channel: str = "chrome"
+    browser_engine: str = "chrome"
+    idle_shutdown_seconds: int = 300
+    max_requests_per_launch: int = 150
+    max_browser_age_seconds: int = 3600
+    max_rss_mb: int = 1400
     display: str | None = field(default_factory=lambda: os.getenv("DISPLAY"))
+
+    def __post_init__(self) -> None:
+        if self.browser_engine not in _ALLOWED_BROWSER_ENGINES:
+            allowed = ", ".join(sorted(_ALLOWED_BROWSER_ENGINES))
+            raise ValueError(
+                f"Unsupported browser_engine {self.browser_engine!r}; allowed values: {allowed}"
+            )
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -99,5 +124,18 @@ class Settings:
             ),
             chrome_no_sandbox=_parse_bool(os.getenv("CHROME_NO_SANDBOX"), True),
             chrome_channel="chrome",
+            browser_engine=_parse_browser_engine(os.getenv("BROWSER_ENGINE"), "chrome"),
+            idle_shutdown_seconds=_parse_int(
+                os.getenv("IDLE_SHUTDOWN_SECONDS"), 300, minimum=0, maximum=86400
+            ),
+            max_requests_per_launch=_parse_int(
+                os.getenv("MAX_REQUESTS_PER_LAUNCH"), 150, minimum=0, maximum=100000
+            ),
+            max_browser_age_seconds=_parse_int(
+                os.getenv("MAX_BROWSER_AGE_SECONDS"), 3600, minimum=0, maximum=604800
+            ),
+            max_rss_mb=_parse_int(
+                os.getenv("BROWSER_MAX_RSS_MB"), 1400, minimum=0, maximum=100000
+            ),
             display=os.getenv("DISPLAY"),
         )

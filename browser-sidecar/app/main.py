@@ -49,6 +49,8 @@ def create_app(
             await proxy.start()
         if warm_start:
             await browser_manager.startup()
+        if hasattr(browser_manager, "start_background_tasks"):
+            browser_manager.start_background_tasks()
         try:
             yield
         finally:

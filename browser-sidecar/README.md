@@ -30,9 +30,34 @@ Returns service and browser lifecycle status **without** launching Chrome:
   "proxy_running": true,
   "active_browses": 0,
   "queued_browses": 0,
+  "requests_since_launch": 4,
+  "total_requests": 12,
+  "browser_uptime_s": 85,
+  "rss_mb": 268.4,
+  "idle_shutdowns": 1,
+  "recycles": 0,
   "error": null
 }
 ```
+
+Lifecycle states:
+
+- `uninitialized`: service started, browser has not been launched yet (`ok: true` when proxy/Chrome/display are healthy).
+- `launching`: browser startup is in progress (`ok: true`).
+- `ready`: browser is connected and accepting requests (`ok: true`).
+- `recycling`: drain barrier is active while in-flight requests finish or the browser is shutting down to `idle` (`ok: true`).
+- `idle`: browser was intentionally stopped by idle shutdown or recycle and will lazily relaunch on the next request (`ok: true`).
+- `disconnected`: browser disconnected unexpectedly or the service is shutting down (`ok: false`).
+- `error`: browser launch failed (`ok: false`, details in `error`).
+
+Health telemetry fields:
+
+- `requests_since_launch`: completed/started requests handled by the current browser launch (resets to `0` after stop/idle/recycle).
+- `total_requests`: cumulative requests handled since process start.
+- `browser_uptime_s`: seconds since the current browser launch, or `null` when no browser is connected.
+- `rss_mb`: container/process-tree RSS in MiB (stdlib-only: cgroup v2 `memory.stat` `anon` -> cgroup v1 `memory.stat` `rss` -> cgroup v1 `memory.usage_in_bytes` -> `/proc/<pid>/status` `VmRSS` over self and descendants), or `null` if unavailable.
+- `idle_shutdowns`: number of idle shutdowns performed.
+- `recycles`: number of post-request recycles performed (request count, age, RSS, or disconnect).
 
 ### `POST /v1/browse`
 
@@ -85,6 +110,12 @@ Response status codes:
    - At most `1` popup page is permitted; extra popups are closed immediately, and all popups/contexts are closed in a timeout-guarded `finally`.
    - Navigation uses `domcontentloaded` + bounded `load` wait (never `networkidle`).
    - Concurrency is capped by `MAX_CONCURRENT_BROWSES` and `MAX_QUEUE_DEPTH`.
+   - **Lifecycle management**:
+     - A background idle-shutdown watcher starts in FastAPI lifespan regardless of `warm_start` and is cancelled cleanly on shutdown. When the browser has been idle for `IDLE_SHUTDOWN_SECONDS` with zero active and zero waiting requests (rechecked under the lifecycle lock), it stops the browser to state `idle` (`ok: true`) and increments `idle_shutdowns`. The next request lazily relaunches Chrome.
+     - After each request finishes, recycle triggers are checked: `requests_since_launch >= MAX_REQUESTS_PER_LAUNCH`, browser age `>= MAX_BROWSER_AGE_SECONDS`, container RSS `>= BROWSER_MAX_RSS_MB` (when measurable), or unexpected disconnect. When triggered, a drain barrier prevents new/queued requests from starting while in-flight requests finish. Once `active_browses == 0`, the browser stops to `idle` (no eager relaunch), `recycles` increments, and queued waiters wake up to relaunch Chrome lazily.
+     - On `open_session()` failure, the browser is only stopped/restarted under the lifecycle lock if it is genuinely disconnected; transient failures while connected do not kill sibling active contexts.
+     - `PlaywrightChromeEngine.stop()` logs a warning on `browser.close()` timeout/error and still calls `playwright.stop()` to avoid leaking the driver process.
+     - Setting any lifecycle threshold env var to `0` disables that trigger.
 
 ## Environment Variables
 
@@ -103,6 +134,11 @@ Response status codes:
 | `MAX_TEXT_FULL_BYTES` | `24576` | Max UTF-8 bytes for `text_excerpt` when `text_mode="full"` (range `6144..65536`) |
 | `MAX_ELEMENTS` | `30` | Max interactive elements returned when `include_elements=true` |
 | `CHROME_NO_SANDBOX` | `true` | Pass `--no-sandbox` / `--disable-setuid-sandbox` for container isolation |
+| `BROWSER_ENGINE` | `chrome` | Browser engine selection (only `chrome` is supported; unknown values fail startup) |
+| `IDLE_SHUTDOWN_SECONDS` | `300` | Stop idle browser to `idle` after this many seconds (`0` disables; range `0..86400`) |
+| `MAX_REQUESTS_PER_LAUNCH` | `150` | Recycle browser to `idle` after this many requests (`0` disables; range `0..100000`) |
+| `MAX_BROWSER_AGE_SECONDS` | `3600` | Recycle browser to `idle` after this uptime in seconds (`0` disables; range `0..604800`) |
+| `BROWSER_MAX_RSS_MB` | `1400` | Recycle browser to `idle` when measured RSS reaches this MiB threshold (`0` disables; range `0..100000`) |
 | `DISPLAY` | `:99` | X11 display started by `entrypoint.sh` |
 | `XVFB_SCREEN` | `1280x800x24` | Xvfb virtual screen geometry |
 

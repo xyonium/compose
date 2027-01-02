@@ -246,12 +246,26 @@ class BrowseResponse(StrictModel):
 
 class HealthResponse(StrictModel):
     ok: bool
-    engine: Literal["playwright+chrome"] = "playwright+chrome"
+    engine: str = "playwright+chrome"
     browser_version: Optional[str] = None
-    state: Literal["uninitialized", "ready", "launching", "disconnected", "error"]
+    state: Literal[
+        "uninitialized",
+        "idle",
+        "ready",
+        "launching",
+        "recycling",
+        "disconnected",
+        "error",
+    ]
     display_available: bool
     chrome_available: bool
     proxy_running: bool
     active_browses: int
     queued_browses: int
+    requests_since_launch: int = 0
+    total_requests: int = 0
+    browser_uptime_s: Optional[int] = None
+    rss_mb: Optional[float] = None
+    idle_shutdowns: int = 0
+    recycles: int = 0
     error: Optional[str] = None

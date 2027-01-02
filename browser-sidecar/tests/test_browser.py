@@ -133,7 +133,12 @@ class FakeEngine:
 def test_browser_manager_happy_path_and_relaunches_on_disconnect():
     async def run():
         engine = FakeEngine(behavior={"dialogs": ["alert: hello"]})
-        manager = BrowserManager(settings=Settings(), engine=engine, proxy_url_provider=lambda: "http://127.0.0.1:9999")
+        manager = BrowserManager(
+            settings=Settings(),
+            engine=engine,
+            proxy_url_provider=lambda: "http://127.0.0.1:9999",
+            rss_reader=lambda: 250.0,
+        )
 
         req = BrowseRequest(
             url="https://example.com",
@@ -570,6 +575,714 @@ def test_browser_manager_access_log_omits_query_and_secrets(caplog):
         assert "duration_ms=" in line
         assert "supersecret" not in line
         assert "foo=bar" not in line
+
+    asyncio.run(run())
+
+
+def test_read_container_rss_mb_cgroup_v2_v1_proc_and_none(tmp_path):
+    from app.browser import read_container_rss_mb
+
+    # 1. cgroup v2 memory.stat anon takes priority
+    v2_stat = tmp_path / "v2_memory.stat"
+    v2_stat.write_text("file 500000000\nanon 262144000\nslab 1000\n", encoding="utf-8")
+    v1_stat = tmp_path / "v1_memory.stat"
+    v1_stat.write_text("rss 104857600\n", encoding="utf-8")
+    v1_usage = tmp_path / "v1_usage"
+    v1_usage.write_text("52428800", encoding="utf-8")
+    proc_dir = tmp_path / "proc"
+    proc_dir.mkdir()
+
+    assert read_container_rss_mb(
+        cgroup_v2_stat_path=v2_stat,
+        cgroup_v1_stat_path=v1_stat,
+        cgroup_v1_usage_path=v1_usage,
+        proc_dir=proc_dir,
+        root_pid=100,
+    ) == pytest.approx(250.0, abs=0.1)
+
+    # 2. Fallback to cgroup v1 memory.stat rss
+    v2_stat.unlink()
+    assert read_container_rss_mb(
+        cgroup_v2_stat_path=v2_stat,
+        cgroup_v1_stat_path=v1_stat,
+        cgroup_v1_usage_path=v1_usage,
+        proc_dir=proc_dir,
+        root_pid=100,
+    ) == pytest.approx(100.0, abs=0.1)
+
+    # 3. Fallback to cgroup v1 memory.usage_in_bytes
+    v1_stat.unlink()
+    assert read_container_rss_mb(
+        cgroup_v2_stat_path=v2_stat,
+        cgroup_v1_stat_path=v1_stat,
+        cgroup_v1_usage_path=v1_usage,
+        proc_dir=proc_dir,
+        root_pid=100,
+    ) == pytest.approx(50.0, abs=0.1)
+
+    # 4. Fallback to /proc/<pid>/status self + descendant VmRSS
+    v1_usage.unlink()
+    for pid, ppid, rss_kb in ((100, 1, 20480), (101, 100, 10240), (102, 101, 5120), (999, 1, 999999)):
+        pdir = proc_dir / str(pid)
+        pdir.mkdir()
+        (pdir / "status").write_text(
+            f"Name:\ttest\nPPid:\t{ppid}\nVmRSS:\t   {rss_kb} kB\n",
+            encoding="utf-8",
+        )
+    assert read_container_rss_mb(
+        cgroup_v2_stat_path=v2_stat,
+        cgroup_v1_stat_path=v1_stat,
+        cgroup_v1_usage_path=v1_usage,
+        proc_dir=proc_dir,
+        root_pid=100,
+    ) == pytest.approx(35.0, abs=0.1)
+
+    # 5. Returns None when nothing is readable
+    empty_proc = tmp_path / "empty_proc"
+    empty_proc.mkdir()
+    assert (
+        read_container_rss_mb(
+            cgroup_v2_stat_path=tmp_path / "missing1",
+            cgroup_v1_stat_path=tmp_path / "missing2",
+            cgroup_v1_usage_path=tmp_path / "missing3",
+            proc_dir=empty_proc,
+            root_pid=100,
+        )
+        is None
+    )
+
+
+def test_playwright_chrome_engine_stop_calls_pw_stop_on_close_timeout(caplog, monkeypatch):
+    async def run():
+        engine = PlaywrightChromeEngine(Settings())
+        events: list[str] = []
+
+        class HangingBrowser:
+            version = "131.0.0.0"
+
+            def is_connected(self):
+                return True
+
+            async def close(self):
+                events.append("browser.close.start")
+                await asyncio.sleep(10)
+
+        class FakePW:
+            async def stop(self):
+                events.append("pw.stop")
+
+        engine._browser = HangingBrowser()
+        engine._playwright = FakePW()
+        engine.browser_version = "131.0.0.0"
+
+        orig_wait_for = asyncio.wait_for
+
+        async def fast_wait_for(aw, timeout):
+            return await orig_wait_for(aw, timeout=min(timeout, 0.05))
+
+        monkeypatch.setattr("app.browser.asyncio.wait_for", fast_wait_for)
+        with caplog.at_level(logging.WARNING, logger="browser_sidecar.browser"):
+            await engine.stop()
+
+        assert "browser.close.start" in events
+        assert "pw.stop" in events
+        assert engine._browser is None
+        assert engine._playwright is None
+        assert engine.browser_version is None
+        assert any("Timed out closing browser" in r.getMessage() for r in caplog.records)
+
+    asyncio.run(run())
+
+
+def test_idle_shutdown_sets_idle_healthy_and_relaunches_lazily():
+    async def run():
+        now = [100.0]
+        engine = FakeEngine()
+        settings = Settings(idle_shutdown_seconds=10)
+        manager = BrowserManager(
+            settings=settings,
+            engine=engine,
+            proxy_url_provider=lambda: "http://127.0.0.1:9999",
+            clock=lambda: now[0],
+            idle_poll_interval_s=0.02,
+            rss_reader=lambda: 240.5,
+        )
+        manager.start_background_tasks()
+        try:
+            res = await manager.browse(BrowseRequest(url="https://example.com", actions=[]))
+            assert res.ok is True
+            assert engine.started == 1
+            h1 = manager.health(proxy_running=True)
+            assert h1.state == "ready"
+            assert h1.ok is True
+            assert h1.requests_since_launch == 1
+            assert h1.total_requests == 1
+            assert h1.browser_uptime_s == 0
+            assert h1.rss_mb == 240.5
+
+            # Advance clock past idle_shutdown_seconds and let watcher run
+            now[0] = 115.0
+            await asyncio.sleep(0.08)
+
+            assert engine.stopped == 1
+            h2 = manager.health(proxy_running=True)
+            assert h2.state == "idle"
+            assert h2.ok is True
+            assert h2.idle_shutdowns == 1
+            assert h2.requests_since_launch == 0
+            assert h2.total_requests == 1
+            assert h2.browser_uptime_s is None
+
+            # Next request lazily relaunches
+            res2 = await manager.browse(BrowseRequest(url="https://example.com", actions=[]))
+            assert res2.ok is True
+            assert engine.started == 2
+            h3 = manager.health(proxy_running=True)
+            assert h3.state == "ready"
+            assert h3.requests_since_launch == 1
+            assert h3.total_requests == 2
+            assert h3.idle_shutdowns == 1
+        finally:
+            await manager.shutdown()
+        assert manager._watcher_task is None
+
+    asyncio.run(run())
+
+
+def test_idle_shutdown_skipped_while_active_or_waiting():
+    async def run():
+        now = [10.0]
+        gate = asyncio.Event()
+
+        class GatedSession(FakeSession):
+            async def navigate(self, url: str, timeout_ms: int):
+                await gate.wait()
+                return await super().navigate(url, timeout_ms)
+
+        class GatedEngine(FakeEngine):
+            async def open_session(self, viewport):
+                s = GatedSession()
+                self.sessions.append(s)
+                return s
+
+        engine = GatedEngine()
+        settings = Settings(max_concurrent_browses=1, max_queue_depth=2, idle_shutdown_seconds=5)
+        manager = BrowserManager(
+            settings=settings,
+            engine=engine,
+            proxy_url_provider=lambda: "http://127.0.0.1:9999",
+            clock=lambda: now[0],
+            rss_reader=lambda: 200.0,
+        )
+
+        t1 = asyncio.create_task(manager.browse(BrowseRequest(url="https://example.com", actions=[])))
+        await asyncio.sleep(0.03)
+        t2 = asyncio.create_task(manager.browse(BrowseRequest(url="https://example.com", actions=[])))
+        await asyncio.sleep(0.03)
+
+        # Even far past idle_shutdown_seconds, active + waiting prevent shutdown
+        now[0] = 1000.0
+        assert await manager.maybe_idle_shutdown() is False
+        assert engine.stopped == 0
+
+        gate.set()
+        assert (await t1).ok is True
+        assert (await t2).ok is True
+
+        # Once idle again, shutdown succeeds
+        now[0] = 1010.0
+        assert await manager.maybe_idle_shutdown() is True
+        assert engine.stopped == 1
+        assert manager.health(proxy_running=True).state == "idle"
+
+    asyncio.run(run())
+
+
+def test_recycle_by_request_count_and_no_eager_relaunch():
+    async def run():
+        engine = FakeEngine()
+        settings = Settings(max_requests_per_launch=2, idle_shutdown_seconds=0)
+        manager = BrowserManager(
+            settings=settings,
+            engine=engine,
+            proxy_url_provider=lambda: "http://127.0.0.1:9999",
+            rss_reader=lambda: 250.0,
+        )
+
+        r1 = await manager.browse(BrowseRequest(url="https://example.com", actions=[]))
+        assert r1.ok is True
+        assert engine.started == 1
+        assert engine.stopped == 0
+        assert manager.health(proxy_running=True).state == "ready"
+
+        r2 = await manager.browse(BrowseRequest(url="https://example.com", actions=[]))
+        assert r2.ok is True
+        assert engine.started == 1  # no eager relaunch
+        assert engine.stopped == 1
+        h = manager.health(proxy_running=True)
+        assert h.state == "idle"
+        assert h.ok is True
+        assert h.recycles == 1
+        assert h.requests_since_launch == 0
+        assert h.total_requests == 2
+
+        r3 = await manager.browse(BrowseRequest(url="https://example.com", actions=[]))
+        assert r3.ok is True
+        assert engine.started == 2
+        h3 = manager.health(proxy_running=True)
+        assert h3.state == "ready"
+        assert h3.requests_since_launch == 1
+        assert h3.total_requests == 3
+        assert h3.recycles == 1
+
+    asyncio.run(run())
+
+
+def test_recycle_by_age_and_rss_monkeypatch(monkeypatch):
+    async def run():
+        now = [50.0]
+        rss = [300.0]
+        monkeypatch.setattr("app.browser.read_container_rss_mb", lambda: rss[0])
+
+        engine = FakeEngine()
+        settings = Settings(
+            max_requests_per_launch=0,
+            max_browser_age_seconds=60,
+            max_rss_mb=1000,
+            idle_shutdown_seconds=0,
+        )
+        manager = BrowserManager(
+            settings=settings,
+            engine=engine,
+            proxy_url_provider=lambda: "http://127.0.0.1:9999",
+            clock=lambda: now[0],
+        )
+
+        # Normal request
+        await manager.browse(BrowseRequest(url="https://example.com", actions=[]))
+        assert engine.stopped == 0
+
+        # Age trigger
+        now[0] = 115.0
+        await manager.browse(BrowseRequest(url="https://example.com", actions=[]))
+        assert engine.stopped == 1
+        assert manager.health(proxy_running=True).state == "idle"
+        assert manager.health(proxy_running=True).recycles == 1
+
+        # RSS trigger
+        rss[0] = 1050.0
+        await manager.browse(BrowseRequest(url="https://example.com", actions=[]))
+        assert engine.started == 2
+        assert engine.stopped == 2
+        assert manager.health(proxy_running=True).state == "idle"
+        assert manager.health(proxy_running=True).recycles == 2
+
+        # None RSS does not trigger
+        rss[0] = None
+        await manager.browse(BrowseRequest(url="https://example.com", actions=[]))
+        assert engine.started == 3
+        assert engine.stopped == 2
+
+    asyncio.run(run())
+
+
+def test_drain_barrier_lets_inflight_finish_and_queued_wait_then_relaunch():
+    async def run():
+        events: list[str] = []
+        r1_entered = asyncio.Event()
+        r1_release = asyncio.Event()
+        r2_entered = asyncio.Event()
+        r2_release = asyncio.Event()
+        req_num = [0]
+
+        class DrainSession(FakeSession):
+            def __init__(self, idx: int):
+                super().__init__()
+                self.idx = idx
+
+            async def navigate(self, url: str, timeout_ms: int):
+                events.append(f"r{self.idx}.nav.start")
+                if self.idx == 1:
+                    r1_entered.set()
+                    await r1_release.wait()
+                elif self.idx == 2:
+                    r2_entered.set()
+                    await r2_release.wait()
+                events.append(f"r{self.idx}.nav.end")
+                return await super().navigate(url, timeout_ms)
+
+        class DrainEngine(FakeEngine):
+            async def start(self, proxy_url: str):
+                events.append(f"engine.start.{self.started + 1}")
+                await super().start(proxy_url)
+
+            async def stop(self):
+                events.append(f"engine.stop.{self.stopped + 1}")
+                await super().stop()
+
+            async def open_session(self, viewport):
+                req_num[0] += 1
+                s = DrainSession(req_num[0])
+                self.sessions.append(s)
+                return s
+
+        engine = DrainEngine()
+        settings = Settings(
+            max_concurrent_browses=2,
+            max_queue_depth=4,
+            max_requests_per_launch=1,
+            idle_shutdown_seconds=0,
+        )
+        manager = BrowserManager(
+            settings=settings,
+            engine=engine,
+            proxy_url_provider=lambda: "http://127.0.0.1:9999",
+            rss_reader=lambda: 200.0,
+        )
+
+        t1 = asyncio.create_task(manager.browse(BrowseRequest(url="https://example.com", actions=[])))
+        t2 = asyncio.create_task(manager.browse(BrowseRequest(url="https://example.com", actions=[])))
+        await r1_entered.wait()
+        await r2_entered.wait()
+
+        # Finish r1 -> triggers drain barrier, but must NOT stop engine while r2 is active
+        r1_release.set()
+        res1 = await t1
+        assert res1.ok is True
+        assert engine.stopped == 0
+        h_draining = manager.health(proxy_running=True)
+        assert h_draining.state == "recycling"
+        assert h_draining.ok is True
+        assert h_draining.active_browses == 1
+
+        # New request r3 arrives during drain -> must wait until r2 finishes and engine stops
+        t3 = asyncio.create_task(manager.browse(BrowseRequest(url="https://example.com", actions=[])))
+        await asyncio.sleep(0.03)
+        assert not t3.done()
+        assert manager.health(proxy_running=True).queued_browses == 1
+
+        # Release r2 -> r2 finishes, engine stops, then r3 wakes up and relaunches engine
+        r2_release.set()
+        res2 = await t2
+        res3 = await t3
+        assert res2.ok is True
+        assert res3.ok is True
+
+        assert events.index("r2.nav.end") < events.index("engine.stop.1")
+        assert events.index("engine.stop.1") < events.index("engine.start.2")
+        assert events.index("engine.start.2") < events.index("r3.nav.start")
+
+        h_after = manager.health(proxy_running=True)
+        assert h_after.active_browses == 0
+        assert h_after.queued_browses == 0
+        assert h_after.recycles >= 1
+        assert h_after.total_requests == 3
+
+    asyncio.run(run())
+
+
+def test_open_session_failure_while_connected_does_not_kill_sibling():
+    async def run():
+        sib_entered = asyncio.Event()
+        sib_release = asyncio.Event()
+        calls = [0]
+
+        class SiblingSession(FakeSession):
+            async def navigate(self, url: str, timeout_ms: int):
+                sib_entered.set()
+                await sib_release.wait()
+                return await super().navigate(url, timeout_ms)
+
+        class FlakyOpenEngine(FakeEngine):
+            async def open_session(self, viewport):
+                calls[0] += 1
+                if calls[0] == 2:
+                    raise RuntimeError("transient context failure")
+                s = SiblingSession()
+                self.sessions.append(s)
+                return s
+
+        engine = FlakyOpenEngine()
+        settings = Settings(max_concurrent_browses=2, max_queue_depth=2, idle_shutdown_seconds=0)
+        manager = BrowserManager(
+            settings=settings,
+            engine=engine,
+            proxy_url_provider=lambda: "http://127.0.0.1:9999",
+            rss_reader=lambda: 200.0,
+        )
+
+        t_sib = asyncio.create_task(manager.browse(BrowseRequest(url="https://example.com", actions=[])))
+        await sib_entered.wait()
+
+        with pytest.raises(RuntimeError, match="transient context failure"):
+            await manager.browse(BrowseRequest(url="https://example.com", actions=[]))
+
+        # Browser must NOT have been stopped or restarted!
+        assert engine.stopped == 0
+        assert engine.started == 1
+        assert engine.is_connected() is True
+
+        sib_release.set()
+        res_sib = await t_sib
+        assert res_sib.ok is True
+        h = manager.health(proxy_running=True)
+        assert h.active_browses == 0
+        assert h.queued_browses == 0
+
+    asyncio.run(run())
+
+
+def test_open_session_failure_when_disconnected_restarts_under_lock_once():
+    async def run():
+        calls = [0]
+
+        class DisconnectOnceEngine(FakeEngine):
+            async def open_session(self, viewport):
+                calls[0] += 1
+                if calls[0] == 1:
+                    self.connected = False
+                    raise RuntimeError("Target closed")
+                s = FakeSession()
+                self.sessions.append(s)
+                return s
+
+        engine = DisconnectOnceEngine()
+        settings = Settings(max_concurrent_browses=2, max_queue_depth=2, idle_shutdown_seconds=0)
+        manager = BrowserManager(
+            settings=settings,
+            engine=engine,
+            proxy_url_provider=lambda: "http://127.0.0.1:9999",
+            rss_reader=lambda: 200.0,
+        )
+
+        res = await manager.browse(BrowseRequest(url="https://example.com", actions=[]))
+        assert res.ok is True
+        assert engine.started == 2
+        assert engine.stopped == 1
+        assert manager.health(proxy_running=True).active_browses == 0
+        assert manager.health(proxy_running=True).queued_browses == 0
+
+    asyncio.run(run())
+
+
+def test_cancelled_waiter_does_not_leak_semaphore_or_queue_count():
+    async def run():
+        gate = asyncio.Event()
+
+        class BlockingSession(FakeSession):
+            async def navigate(self, url: str, timeout_ms: int):
+                await gate.wait()
+                return await super().navigate(url, timeout_ms)
+
+        class BlockingEngine(FakeEngine):
+            async def open_session(self, viewport):
+                s = BlockingSession()
+                self.sessions.append(s)
+                return s
+
+        engine = BlockingEngine()
+        settings = Settings(max_concurrent_browses=1, max_queue_depth=1, idle_shutdown_seconds=0)
+        manager = BrowserManager(
+            settings=settings,
+            engine=engine,
+            proxy_url_provider=lambda: "http://127.0.0.1:9999",
+            rss_reader=lambda: 200.0,
+        )
+
+        t1 = asyncio.create_task(manager.browse(BrowseRequest(url="https://example.com", actions=[])))
+        await asyncio.sleep(0.03)
+        t2 = asyncio.create_task(manager.browse(BrowseRequest(url="https://example.com", actions=[])))
+        await asyncio.sleep(0.03)
+        assert manager.health(proxy_running=True).queued_browses == 1
+
+        t2.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await t2
+
+        assert manager.health(proxy_running=True).queued_browses == 0
+        gate.set()
+        assert (await t1).ok is True
+
+        # Slot is fully usable again (no semaphore leak)
+        r3 = await manager.browse(BrowseRequest(url="https://example.com", actions=[]))
+        assert r3.ok is True
+        assert manager.health(proxy_running=True).active_browses == 0
+        assert manager.health(proxy_running=True).queued_browses == 0
+
+    asyncio.run(run())
+
+
+def test_shutdown_cancels_watcher_and_rejects_new_browses():
+    async def run():
+        engine = FakeEngine()
+        settings = Settings(idle_shutdown_seconds=60)
+        manager = BrowserManager(
+            settings=settings,
+            engine=engine,
+            proxy_url_provider=lambda: "http://127.0.0.1:9999",
+            idle_poll_interval_s=0.05,
+        )
+        manager.start_background_tasks()
+        watcher = manager._watcher_task
+        assert watcher is not None and not watcher.done()
+
+        await manager.shutdown()
+        assert watcher.cancelled() or watcher.done()
+        assert manager._watcher_task is None
+        assert manager.health(proxy_running=True).state == "disconnected"
+        assert manager.health(proxy_running=True).ok is False
+
+        with pytest.raises(BrowserUnavailableError, match="shutting down"):
+            await manager.browse(BrowseRequest(url="https://example.com", actions=[]))
+
+    asyncio.run(run())
+
+
+def test_lifecycle_disabled_when_thresholds_zero():
+    async def run():
+        now = [0.0]
+        engine = FakeEngine()
+        settings = Settings(
+            idle_shutdown_seconds=0,
+            max_requests_per_launch=0,
+            max_browser_age_seconds=0,
+            max_rss_mb=0,
+        )
+        manager = BrowserManager(
+            settings=settings,
+            engine=engine,
+            proxy_url_provider=lambda: "http://127.0.0.1:9999",
+            clock=lambda: now[0],
+            rss_reader=lambda: 99999.0,
+        )
+        manager.start_background_tasks()
+        assert manager._watcher_task is None
+
+        for _ in range(3):
+            now[0] += 10000.0
+            res = await manager.browse(BrowseRequest(url="https://example.com", actions=[]))
+            assert res.ok is True
+
+        assert await manager.maybe_idle_shutdown() is False
+        assert engine.started == 1
+        assert engine.stopped == 0
+        h = manager.health(proxy_running=True)
+        assert h.state == "ready"
+        assert h.idle_shutdowns == 0
+        assert h.recycles == 0
+
+    asyncio.run(run())
+
+
+def test_concurrent_disconnected_open_session_restarts_once():
+    async def run():
+        first_failed = asyncio.Event()
+        release_start = asyncio.Event()
+        calls = [0]
+
+        class SharedDisconnectEngine(FakeEngine):
+            async def start(self, proxy_url: str):
+                if self.started >= 1:
+                    await release_start.wait()
+                await super().start(proxy_url)
+
+            async def open_session(self, viewport):
+                calls[0] += 1
+                if self.started == 1:
+                    self.connected = False
+                    first_failed.set()
+                    raise RuntimeError("browser crashed")
+                s = FakeSession()
+                self.sessions.append(s)
+                return s
+
+        engine = SharedDisconnectEngine()
+        settings = Settings(max_concurrent_browses=2, max_queue_depth=2, idle_shutdown_seconds=0)
+        manager = BrowserManager(
+            settings=settings,
+            engine=engine,
+            proxy_url_provider=lambda: "http://127.0.0.1:9999",
+            rss_reader=lambda: 200.0,
+        )
+
+        # Warm launch first so both concurrent requests fail on the same dead browser
+        await manager.startup()
+        assert engine.started == 1
+
+        t1 = asyncio.create_task(manager.browse(BrowseRequest(url="https://example.com", actions=[])))
+        t2 = asyncio.create_task(manager.browse(BrowseRequest(url="https://example.com", actions=[])))
+        await first_failed.wait()
+        await asyncio.sleep(0.03)
+        release_start.set()
+
+        r1, r2 = await asyncio.gather(t1, t2)
+        assert r1.ok is True
+        assert r2.ok is True
+        assert engine.started == 2
+        assert engine.stopped == 1
+        assert manager.health(proxy_running=True).active_browses == 0
+        assert manager.health(proxy_running=True).queued_browses == 0
+
+    asyncio.run(run())
+
+
+def test_drain_wait_timeout_does_not_leak_queue_or_semaphore(monkeypatch):
+    async def run():
+        gate = asyncio.Event()
+
+        class SlowSession(FakeSession):
+            async def navigate(self, url: str, timeout_ms: int):
+                await gate.wait()
+                return await super().navigate(url, timeout_ms)
+
+        class SlowEngine(FakeEngine):
+            async def open_session(self, viewport):
+                s = SlowSession()
+                self.sessions.append(s)
+                return s
+
+        engine = SlowEngine()
+        settings = Settings(
+            max_concurrent_browses=1,
+            max_queue_depth=2,
+            max_requests_per_launch=1,
+            idle_shutdown_seconds=0,
+        )
+        manager = BrowserManager(
+            settings=settings,
+            engine=engine,
+            proxy_url_provider=lambda: "http://127.0.0.1:9999",
+            rss_reader=lambda: 200.0,
+        )
+
+        # Simulate active drain barrier
+        async with manager._queue_lock:
+            manager._draining = True
+            manager._drain_event.clear()
+
+        orig_wait_for = asyncio.wait_for
+
+        async def short_wait(aw, timeout):
+            return await orig_wait_for(aw, timeout=min(timeout, 0.03))
+
+        monkeypatch.setattr("app.browser.asyncio.wait_for", short_wait)
+        with pytest.raises(QueueFullError):
+            await manager.browse(BrowseRequest(url="https://example.com", actions=[]))
+
+        assert manager.health(proxy_running=True).queued_browses == 0
+        assert manager.health(proxy_running=True).active_browses == 0
+
+        # Clear drain and verify slot is completely usable
+        monkeypatch.setattr("app.browser.asyncio.wait_for", orig_wait_for)
+        async with manager._queue_lock:
+            manager._draining = False
+            manager._drain_event.set()
+        gate.set()
+
+        r_ok = await manager.browse(BrowseRequest(url="https://example.com", actions=[]))
+        assert r_ok.ok is True
+        assert manager.health(proxy_running=True).queued_browses == 0
+        assert manager.health(proxy_running=True).active_browses == 0
 
     asyncio.run(run())
 

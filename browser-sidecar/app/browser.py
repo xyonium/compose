@@ -105,6 +105,126 @@ class BrowserEngine(Protocol):
     async def open_session(self, viewport: tuple[int, int]) -> BrowserSession: ...
 
 
+LifecycleState = Literal[
+    "uninitialized",
+    "idle",
+    "ready",
+    "launching",
+    "recycling",
+    "disconnected",
+    "error",
+]
+
+
+def _parse_stat_key_bytes(path: str | os.PathLike[str], key: str) -> int | None:
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            for line in fh:
+                parts = line.split()
+                if len(parts) == 2 and parts[0] == key:
+                    value = int(parts[1])
+                    return value if value >= 0 else None
+    except (OSError, ValueError):
+        return None
+    return None
+
+
+def _read_int_file(path: str | os.PathLike[str]) -> int | None:
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            value = int(fh.read().strip())
+            return value if value >= 0 else None
+    except (OSError, ValueError):
+        return None
+
+
+def _read_proc_tree_rss_mb(proc_dir: str | os.PathLike[str], root_pid: int) -> float | None:
+    """Sum VmRSS across root_pid and all descendant processes via /proc/<pid>/status."""
+    try:
+        entries = os.listdir(proc_dir)
+    except OSError:
+        return None
+
+    children_by_ppid: dict[int, list[int]] = {}
+    rss_kb_by_pid: dict[int, int] = {}
+
+    for entry in entries:
+        if not entry.isdigit():
+            continue
+        pid = int(entry)
+        status_path = os.path.join(proc_dir, entry, "status")
+        ppid: int | None = None
+        rss_kb: int | None = None
+        try:
+            with open(status_path, "r", encoding="utf-8") as fh:
+                for line in fh:
+                    if line.startswith("PPid:"):
+                        ppid = int(line.split()[1])
+                    elif line.startswith("VmRSS:"):
+                        rss_kb = int(line.split()[1])
+        except (OSError, ValueError, IndexError):
+            continue
+        if ppid is not None:
+            children_by_ppid.setdefault(ppid, []).append(pid)
+        if rss_kb is not None and rss_kb >= 0:
+            rss_kb_by_pid[pid] = rss_kb
+
+    if root_pid not in rss_kb_by_pid and root_pid not in children_by_ppid:
+        return None
+
+    visited: set[int] = set()
+    stack = [root_pid]
+    total_kb = 0
+    found_any = False
+    while stack:
+        pid = stack.pop()
+        if pid in visited:
+            continue
+        visited.add(pid)
+        if pid in rss_kb_by_pid:
+            total_kb += rss_kb_by_pid[pid]
+            found_any = True
+        for child in children_by_ppid.get(pid, ()):
+            if child not in visited:
+                stack.append(child)
+
+    if not found_any:
+        return None
+    return round(total_kb / 1024.0, 1)
+
+
+def read_container_rss_mb(
+    *,
+    cgroup_v2_stat_path: str | os.PathLike[str] = "/sys/fs/cgroup/memory.stat",
+    cgroup_v1_stat_path: str | os.PathLike[str] = "/sys/fs/cgroup/memory/memory.stat",
+    cgroup_v1_usage_path: str | os.PathLike[str] = "/sys/fs/cgroup/memory/memory.usage_in_bytes",
+    proc_dir: str | os.PathLike[str] = "/proc",
+    root_pid: int | None = None,
+) -> float | None:
+    """Read container/process-tree RSS in MiB using stdlib only.
+
+    Preference order:
+    1. cgroup v2 memory.stat ``anon``
+    2. cgroup v1 memory.stat ``rss``
+    3. cgroup v1 memory.usage_in_bytes
+    4. /proc/<pid>/status VmRSS summed over self and descendants
+    Returns ``None`` if no source is readable.
+    """
+    anon_bytes = _parse_stat_key_bytes(cgroup_v2_stat_path, "anon")
+    if anon_bytes is not None:
+        return round(anon_bytes / (1024.0 * 1024.0), 1)
+
+    v1_rss_bytes = _parse_stat_key_bytes(cgroup_v1_stat_path, "rss")
+    if v1_rss_bytes is not None:
+        return round(v1_rss_bytes / (1024.0 * 1024.0), 1)
+
+    v1_usage_bytes = _read_int_file(cgroup_v1_usage_path)
+    if v1_usage_bytes is not None:
+        return round(v1_usage_bytes / (1024.0 * 1024.0), 1)
+
+    return _read_proc_tree_rss_mb(proc_dir, os.getpid() if root_pid is None else root_pid)
+
+
 def detect_chrome_binary() -> str | None:
     for path in _CHROME_CANDIDATE_PATHS:
         if os.path.isfile(path) and os.access(path, os.X_OK):
@@ -668,16 +788,24 @@ class PlaywrightChromeEngine:
         pw = self._playwright
         self._browser = None
         self._playwright = None
+        self.browser_version = None
         if browser is not None:
             try:
                 await asyncio.wait_for(browser.close(), timeout=5.0)
-            except Exception:
-                pass
+            except asyncio.TimeoutError:
+                logger.warning("Timed out closing browser after 5.0s; proceeding to stop Playwright")
+            except Exception as exc:
+                logger.warning(
+                    "Error closing browser (%s); proceeding to stop Playwright",
+                    type(exc).__name__,
+                )
         if pw is not None:
             try:
                 await asyncio.wait_for(pw.stop(), timeout=5.0)
-            except Exception:
-                pass
+            except asyncio.TimeoutError:
+                logger.warning("Timed out stopping Playwright after 5.0s")
+            except Exception as exc:
+                logger.warning("Error stopping Playwright (%s)", type(exc).__name__)
 
     async def open_session(self, viewport: tuple[int, int]) -> PlaywrightSession:
         if not self.is_connected():
@@ -702,7 +830,7 @@ class PlaywrightChromeEngine:
 
 
 class BrowserManager:
-    """Concurrency-limited, queue-bounded manager around one warm BrowserEngine."""
+    """Concurrency-limited, queue-bounded lifecycle manager around one BrowserEngine."""
 
     def __init__(
         self,
@@ -710,17 +838,124 @@ class BrowserManager:
         settings: Settings,
         engine: BrowserEngine,
         proxy_url_provider: Callable[[], str],
+        rss_reader: Callable[[], float | None] | None = None,
+        clock: Callable[[], float] = time.monotonic,
+        idle_poll_interval_s: float | None = None,
     ) -> None:
         self._settings = settings
         self._engine = engine
         self._proxy_url_provider = proxy_url_provider
-        self._launch_lock = asyncio.Lock()
+        self._rss_reader = rss_reader
+        self._clock = clock
+        self._idle_poll_interval_s = idle_poll_interval_s
+        # Lock order: always acquire _lifecycle_lock before _queue_lock (never reverse).
+        self._lifecycle_lock = asyncio.Lock()
         self._queue_lock = asyncio.Lock()
+        self._drain_event = asyncio.Event()
+        self._drain_event.set()
+        self._draining = False
+        self._recycle_pending = False
+        self._recycle_reason: str | None = None
+        self._shutting_down = False
         self._semaphore = asyncio.Semaphore(settings.max_concurrent_browses)
         self._active = 0
         self._waiting = 0
-        self._state: Literal["uninitialized", "ready", "launching", "disconnected", "error"] = "uninitialized"
+        self._state: LifecycleState = "uninitialized"
         self._last_error: str | None = None
+        self._launched_at: float | None = None
+        self._last_activity_at: float | None = None
+        self._requests_since_launch = 0
+        self._total_requests = 0
+        self._idle_shutdowns = 0
+        self._recycles = 0
+        self._watcher_task: asyncio.Task[None] | None = None
+
+    def _read_rss_mb(self) -> float | None:
+        reader = self._rss_reader if self._rss_reader is not None else read_container_rss_mb
+        try:
+            value = reader()
+        except Exception as exc:
+            logger.debug("Failed to read RSS: %s", type(exc).__name__)
+            return None
+        if value is None:
+            return None
+        return float(value)
+
+    def start_background_tasks(self) -> None:
+        """Start the idle-shutdown watcher task (safe to call regardless of warm_start)."""
+        if self._settings.idle_shutdown_seconds <= 0 or self._shutting_down:
+            return
+        if self._watcher_task is not None and not self._watcher_task.done():
+            return
+        self._watcher_task = asyncio.create_task(
+            self._idle_watcher_loop(),
+            name="browser-idle-watcher",
+        )
+
+    def _effective_idle_poll_interval_s(self) -> float:
+        if self._idle_poll_interval_s is not None:
+            return max(0.01, self._idle_poll_interval_s)
+        if self._settings.idle_shutdown_seconds <= 0:
+            return 15.0
+        return min(15.0, max(0.5, self._settings.idle_shutdown_seconds / 4.0))
+
+    async def _idle_watcher_loop(self) -> None:
+        interval = self._effective_idle_poll_interval_s()
+        while not self._shutting_down:
+            await asyncio.sleep(interval)
+            try:
+                await self.maybe_idle_shutdown()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.warning("Idle shutdown check failed (%s)", type(exc).__name__)
+
+    async def maybe_idle_shutdown(self) -> bool:
+        """Stop the browser to 'idle' if idle timeout elapsed and no requests are active/waiting."""
+        timeout_s = self._settings.idle_shutdown_seconds
+        if timeout_s <= 0 or self._shutting_down:
+            return False
+        if not self._engine.is_connected() or self._active > 0 or self._waiting > 0 or self._draining:
+            return False
+        last = self._last_activity_at if self._last_activity_at is not None else self._launched_at
+        if last is None or (self._clock() - last) < timeout_s:
+            return False
+
+        idle_s = 0.0
+        async with self._lifecycle_lock:
+            if self._shutting_down or not self._engine.is_connected():
+                return False
+            async with self._queue_lock:
+                if self._shutting_down or self._draining or self._active > 0 or self._waiting > 0:
+                    return False
+                last = self._last_activity_at if self._last_activity_at is not None else self._launched_at
+                if last is None:
+                    return False
+                idle_s = self._clock() - last
+                if idle_s < timeout_s:
+                    return False
+                self._draining = True
+                self._drain_event.clear()
+                self._state = "recycling"
+
+            try:
+                await self._stop_engine_locked(target_state="idle")
+                self._idle_shutdowns += 1
+                self._last_error = None
+                logger.info(
+                    "Idle browser shutdown complete idle_s=%.1f idle_shutdowns=%d",
+                    idle_s,
+                    self._idle_shutdowns,
+                )
+            finally:
+                async with self._queue_lock:
+                    self._draining = False
+                    self._recycle_pending = False
+                    self._recycle_reason = None
+                    if self._shutting_down:
+                        self._state = "disconnected"
+                    self._drain_event.set()
+        return True
 
     async def startup(self) -> None:
         """Best-effort warm launch during FastAPI lifespan startup."""
@@ -732,22 +967,127 @@ class BrowserManager:
             logger.warning("Warm Chrome launch deferred: %s", exc)
 
     async def shutdown(self) -> None:
-        await self._engine.stop()
-        self._state = "disconnected"
+        self._shutting_down = True
+        watcher = self._watcher_task
+        self._watcher_task = None
+        if watcher is not None:
+            watcher.cancel()
+            try:
+                await watcher
+            except asyncio.CancelledError:
+                pass
+        async with self._queue_lock:
+            self._drain_event.set()
+        async with self._lifecycle_lock:
+            await self._stop_engine_locked(target_state="disconnected")
+            async with self._queue_lock:
+                self._draining = False
+                self._recycle_pending = False
+                self._recycle_reason = None
+                self._drain_event.set()
+
+    def _check_recycle_reason(self, rss_mb: float | None) -> str | None:
+        if self._launched_at is not None and not self._engine.is_connected():
+            return "disconnected"
+        if (
+            self._settings.max_requests_per_launch > 0
+            and self._requests_since_launch >= self._settings.max_requests_per_launch
+        ):
+            return "max_requests"
+        if (
+            self._settings.max_browser_age_seconds > 0
+            and self._launched_at is not None
+            and (self._clock() - self._launched_at) >= self._settings.max_browser_age_seconds
+        ):
+            return "max_age"
+        if self._settings.max_rss_mb > 0 and rss_mb is not None and rss_mb >= self._settings.max_rss_mb:
+            return "max_rss"
+        return None
+
+    async def _stop_engine_locked(self, *, target_state: LifecycleState) -> None:
+        try:
+            await self._engine.stop()
+        finally:
+            self._launched_at = None
+            self._requests_since_launch = 0
+            self._state = target_state
+
+    async def _start_engine_locked(self) -> None:
+        if self._shutting_down:
+            raise BrowserUnavailableError("Browser sidecar is shutting down")
+        self._state = "launching"
+        proxy_url = self._proxy_url_provider()
+        try:
+            await self._engine.start(proxy_url)
+        except Exception as exc:
+            self._state = "error"
+            self._last_error = str(exc)
+            if isinstance(exc, BrowserUnavailableError):
+                raise
+            raise BrowserUnavailableError(str(exc)) from exc
+        now = self._clock()
+        self._launched_at = now
+        self._last_activity_at = now
+        self._requests_since_launch = 0
+        self._state = "ready"
+        self._last_error = None
+
+    async def _perform_recycle(self) -> None:
+        try:
+            async with self._lifecycle_lock:
+                async with self._queue_lock:
+                    if self._active > 0 or not self._recycle_pending:
+                        return
+                    reason = self._recycle_reason or "policy"
+                    self._state = "recycling"
+                target: LifecycleState = "disconnected" if self._shutting_down else "idle"
+                await self._stop_engine_locked(target_state=target)
+                self._recycles += 1
+                self._last_error = None
+                logger.info(
+                    "Browser recycled to %s reason=%s recycles=%d total_requests=%d",
+                    target,
+                    reason,
+                    self._recycles,
+                    self._total_requests,
+                )
+        finally:
+            async with self._queue_lock:
+                self._recycle_pending = False
+                self._recycle_reason = None
+                self._draining = False
+                self._drain_event.set()
 
     def health(self, proxy_running: bool) -> HealthResponse:
-        if self._engine.is_connected():
-            state: Literal["uninitialized", "ready", "launching", "disconnected", "error"] = "ready"
+        connected = self._engine.is_connected()
+        if self._shutting_down:
+            state: LifecycleState = "disconnected"
+            version = None
+        elif self._draining or self._state == "recycling":
+            state = "recycling"
+            version = self._engine.browser_version if connected else None
+        elif connected:
+            state = "ready"
             version = self._engine.browser_version
         else:
             state = self._state if self._state != "ready" else "disconnected"
             version = None
+
         chrome_ok = self._engine.chrome_available()
         display_ok = self._engine.display_available()
-        ok = proxy_running and chrome_ok and display_ok and state in ("uninitialized", "ready")
+        ok = (
+            proxy_running
+            and chrome_ok
+            and display_ok
+            and state in ("uninitialized", "idle", "ready", "launching", "recycling")
+        )
+        uptime_s: int | None = None
+        if connected and self._launched_at is not None:
+            uptime_s = int(max(0.0, self._clock() - self._launched_at))
+
         return HealthResponse(
             ok=ok,
-            engine="playwright+chrome",
+            engine=self._engine.engine_name,
             browser_version=version,
             state=state,
             display_available=display_ok,
@@ -755,29 +1095,28 @@ class BrowserManager:
             proxy_running=proxy_running,
             active_browses=self._active,
             queued_browses=self._waiting,
+            requests_since_launch=self._requests_since_launch,
+            total_requests=self._total_requests,
+            browser_uptime_s=uptime_s,
+            rss_mb=self._read_rss_mb(),
+            idle_shutdowns=self._idle_shutdowns,
+            recycles=self._recycles,
             error=self._last_error if state == "error" else None,
         )
 
     async def _ensure_engine(self) -> None:
+        if self._shutting_down:
+            raise BrowserUnavailableError("Browser sidecar is shutting down")
         if self._engine.is_connected():
             self._state = "ready"
             return
-        async with self._launch_lock:
+        async with self._lifecycle_lock:
+            if self._shutting_down:
+                raise BrowserUnavailableError("Browser sidecar is shutting down")
             if self._engine.is_connected():
                 self._state = "ready"
                 return
-            self._state = "launching"
-            proxy_url = self._proxy_url_provider()
-            try:
-                await self._engine.start(proxy_url)
-            except Exception as exc:
-                self._state = "error"
-                self._last_error = str(exc)
-                if isinstance(exc, BrowserUnavailableError):
-                    raise
-                raise BrowserUnavailableError(str(exc)) from exc
-            self._state = "ready"
-            self._last_error = None
+            await self._start_engine_locked()
 
     async def browse(self, req: BrowseRequest) -> BrowseResponse:
         effective_timeout_ms = min(req.timeout_ms, self._settings.browser_timeout_ms)
@@ -785,33 +1124,74 @@ class BrowserManager:
         max_inflight = self._settings.max_concurrent_browses + self._settings.max_queue_depth
 
         async with self._queue_lock:
+            if self._shutting_down:
+                raise BrowserUnavailableError("Browser sidecar is shutting down")
             if self._active + self._waiting >= max_inflight:
                 raise QueueFullError("Browser sidecar queue is full; try again shortly")
             self._waiting += 1
 
         acquired = False
+        admitted = False
         session: BrowserSession | None = None
         try:
-            wait_s = max(0.05, deadline - time.monotonic())
-            try:
-                await asyncio.wait_for(self._semaphore.acquire(), timeout=wait_s)
-                acquired = True
-            except asyncio.TimeoutError as exc:
-                raise QueueFullError("Timed out waiting for a browser slot") from exc
+            while not admitted:
+                if self._draining:
+                    wait_s = deadline - time.monotonic()
+                    if wait_s <= 0:
+                        raise QueueFullError("Timed out waiting for browser recycle")
+                    try:
+                        await asyncio.wait_for(self._drain_event.wait(), timeout=max(0.05, wait_s))
+                    except asyncio.TimeoutError as exc:
+                        raise QueueFullError("Timed out waiting for browser recycle") from exc
+                    if self._shutting_down:
+                        raise BrowserUnavailableError("Browser sidecar is shutting down")
+                    continue
 
-            async with self._queue_lock:
-                self._waiting -= 1
-                self._active += 1
+                wait_s = max(0.05, deadline - time.monotonic())
+                try:
+                    await asyncio.wait_for(self._semaphore.acquire(), timeout=wait_s)
+                    acquired = True
+                except asyncio.TimeoutError as exc:
+                    raise QueueFullError("Timed out waiting for a browser slot") from exc
+
+                async with self._queue_lock:
+                    if self._shutting_down:
+                        self._semaphore.release()
+                        acquired = False
+                        raise BrowserUnavailableError("Browser sidecar is shutting down")
+                    if self._draining:
+                        self._semaphore.release()
+                        acquired = False
+                        continue
+                    self._waiting -= 1
+                    self._active += 1
+                    self._last_activity_at = self._clock()
+                    admitted = True
 
             await self._ensure_engine()
             viewport = req.resolved_viewport()
             try:
                 session = await self._engine.open_session(viewport)
-            except Exception:
-                # One retry after restarting disconnected browser.
-                await self._engine.stop()
-                await self._ensure_engine()
+            except Exception as first_exc:
+                # Only stop/restart under lifecycle lock if browser is genuinely disconnected.
+                if self._engine.is_connected():
+                    logger.warning(
+                        "open_session failed while browser is still connected (%s); not restarting browser",
+                        type(first_exc).__name__,
+                    )
+                    raise
+                async with self._lifecycle_lock:
+                    if self._shutting_down:
+                        raise BrowserUnavailableError("Browser sidecar is shutting down") from first_exc
+                    if not self._engine.is_connected():
+                        await self._stop_engine_locked(target_state="launching")
+                        await self._start_engine_locked()
                 session = await self._engine.open_session(viewport)
+
+            async with self._queue_lock:
+                self._requests_since_launch += 1
+                self._total_requests += 1
+                self._last_activity_at = self._clock()
 
             res = await self._run_session(session, req, deadline)
             return res
@@ -821,11 +1201,40 @@ class BrowserManager:
                     await session.close(timeout_s=5.0)
                 except Exception:
                     pass
-            if acquired:
+            if admitted:
+                rss_mb: float | None = None
+                if self._settings.max_rss_mb > 0 and self._engine.is_connected():
+                    rss_mb = self._read_rss_mb()
+
+                perform_recycle_now = False
                 async with self._queue_lock:
-                    self._active -= 1
-                self._semaphore.release()
+                    self._active = max(0, self._active - 1)
+                    self._last_activity_at = self._clock()
+                    if not self._shutting_down:
+                        reason = self._check_recycle_reason(rss_mb)
+                        if reason is not None and not self._recycle_pending:
+                            self._recycle_pending = True
+                            self._recycle_reason = reason
+                            self._draining = True
+                            self._drain_event.clear()
+                            self._state = "recycling"
+                            logger.info(
+                                "Scheduled browser recycle reason=%s active=%d waiting=%d requests=%d",
+                                reason,
+                                self._active,
+                                self._waiting,
+                                self._requests_since_launch,
+                            )
+                        if self._active == 0 and self._recycle_pending:
+                            perform_recycle_now = True
+                try:
+                    if perform_recycle_now:
+                        await self._perform_recycle()
+                finally:
+                    self._semaphore.release()
             else:
+                if acquired:
+                    self._semaphore.release()
                 async with self._queue_lock:
                     self._waiting = max(0, self._waiting - 1)
 

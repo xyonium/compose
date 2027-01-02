@@ -79,6 +79,7 @@
 - 引擎：vanilla Playwright + **真实 Google Chrome**（`channel="chrome"`，Xvfb headed），fresh context/请求；不默认 Patchright/Camoucat；后续可加可选引擎。
 - 安全：仅 `backend` 网络、无 ports；拒绝非 http(s)、凭据 URL、单段主机名、内部后缀和非 80/443 端口（可配）；Chrome 通过容器内 `127.0.0.1` 校验 HTTP/CONNECT 代理，DNS 解析后拒绝私网/元数据/回环/保留地址，防 DNS rebinding；无 JS eval / 文件上传 / 下载。
 - 支持：`wait`、`scroll`、`click`（CSS/文本/ARIA role）、`press`、`screenshot`（JPEG 默认，最多 3 张/次）；默认动作是一张 viewport 截图；上限 10 actions、timeout 5–60s。
+- 生命周期：Chrome 侧车支持 `IDLE_SHUTDOWN_SECONDS`（默认 300，空闲关闭浏览器进程，侧车保持健康）、`MAX_REQUESTS_PER_LAUNCH`（150）、`MAX_BROWSER_AGE_SECONDS`（3600）、`BROWSER_MAX_RSS_MB`（1400，cgroup anon RSS 触发回收）；recycle 前会 drain 活跃请求，回收后下次请求懒启动。
 - 文本回退：`firecrawl_browser` 支持 `text_mode: "excerpt" | "full"`（full 默认上限 `MAX_TEXT_FULL_BYTES=24576`）和 `actions: []`（不截图、只取文本），用于 `firecrawl_scrape` 失败后的显式文本恢复；响应带 `engine_used`。MCP instructions 引导 agent 在 403/anti-bot/JS-empty 时升级到 browser，但不自动路由。
 - 限制：仅主 frame；无任意 JavaScript eval；无文件上传/下载；无跨请求 session；不做 iframe piercing。
 - 部署前确认：`${FIRECRAWL_DOMAIN}` 的 `/mcp` 当前无鉴权，暴露交互式浏览器工具前应确认是否有上游网络鉴权/限流，否则建议先加 Traefik auth 或 IP 限制。

@@ -2,7 +2,7 @@ import pytest
 from pydantic import ValidationError
 
 from app.config import Settings
-from app.schemas import BrowseRequest, BrowseResponse, ScreenshotAction
+from app.schemas import BrowseRequest, BrowseResponse, HealthResponse, ScreenshotAction
 
 
 class TestBrowseRequestSchema:
@@ -190,3 +190,118 @@ class TestTextConfig:
         monkeypatch.setenv("MAX_TEXT_FULL_BYTES", "65537")
         with pytest.raises(ValueError):
             Settings.from_env()
+
+
+class TestLifecycleConfigAndHealthSchema:
+    def test_lifecycle_defaults(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        for key in (
+            "BROWSER_ENGINE",
+            "IDLE_SHUTDOWN_SECONDS",
+            "MAX_REQUESTS_PER_LAUNCH",
+            "MAX_BROWSER_AGE_SECONDS",
+            "BROWSER_MAX_RSS_MB",
+        ):
+            monkeypatch.delenv(key, raising=False)
+        cfg = Settings.from_env()
+        assert cfg.browser_engine == "chrome"
+        assert cfg.idle_shutdown_seconds == 300
+        assert cfg.max_requests_per_launch == 150
+        assert cfg.max_browser_age_seconds == 3600
+        assert cfg.max_rss_mb == 1400
+
+    def test_browser_engine_validation(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("BROWSER_ENGINE", "  Chrome  ")
+        assert Settings.from_env().browser_engine == "chrome"
+
+        monkeypatch.setenv("BROWSER_ENGINE", "firefox")
+        with pytest.raises(ValueError, match="BROWSER_ENGINE"):
+            Settings.from_env()
+
+        with pytest.raises(ValueError, match="browser_engine"):
+            Settings(browser_engine="unknown")
+
+    @pytest.mark.parametrize(
+        ("env_name", "attr", "min_val", "max_val"),
+        [
+            ("IDLE_SHUTDOWN_SECONDS", "idle_shutdown_seconds", 0, 86400),
+            ("MAX_REQUESTS_PER_LAUNCH", "max_requests_per_launch", 0, 100000),
+            ("MAX_BROWSER_AGE_SECONDS", "max_browser_age_seconds", 0, 604800),
+            ("BROWSER_MAX_RSS_MB", "max_rss_mb", 0, 100000),
+        ],
+    )
+    def test_lifecycle_int_bounds(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        env_name: str,
+        attr: str,
+        min_val: int,
+        max_val: int,
+    ) -> None:
+        monkeypatch.setenv(env_name, str(min_val))
+        assert getattr(Settings.from_env(), attr) == min_val
+
+        monkeypatch.setenv(env_name, str(max_val))
+        assert getattr(Settings.from_env(), attr) == max_val
+
+        monkeypatch.setenv(env_name, str(min_val - 1))
+        with pytest.raises(ValueError):
+            Settings.from_env()
+
+        monkeypatch.setenv(env_name, str(max_val + 1))
+        with pytest.raises(ValueError):
+            Settings.from_env()
+
+    def test_health_response_lifecycle_fields_and_states(self) -> None:
+        for state in ("uninitialized", "idle", "ready", "launching", "recycling", "disconnected", "error"):
+            h = HealthResponse(
+                ok=state in ("uninitialized", "idle", "ready", "launching", "recycling"),
+                engine="playwright+chrome",
+                state=state,
+                display_available=True,
+                chrome_available=True,
+                proxy_running=True,
+                active_browses=0,
+                queued_browses=0,
+            )
+            assert h.state == state
+            assert h.requests_since_launch == 0
+            assert h.total_requests == 0
+            assert h.browser_uptime_s is None
+            assert h.rss_mb is None
+            assert h.idle_shutdowns == 0
+            assert h.recycles == 0
+
+        h_custom = HealthResponse(
+            ok=True,
+            engine="playwright+chrome",
+            state="ready",
+            display_available=True,
+            chrome_available=True,
+            proxy_running=True,
+            active_browses=1,
+            queued_browses=2,
+            requests_since_launch=12,
+            total_requests=99,
+            browser_uptime_s=45,
+            rss_mb=312.5,
+            idle_shutdowns=3,
+            recycles=2,
+        )
+        assert h_custom.requests_since_launch == 12
+        assert h_custom.total_requests == 99
+        assert h_custom.browser_uptime_s == 45
+        assert h_custom.rss_mb == 312.5
+        assert h_custom.idle_shutdowns == 3
+        assert h_custom.recycles == 2
+
+        h_future_engine = HealthResponse(
+            ok=True,
+            engine="camoucat",
+            state="idle",
+            display_available=True,
+            chrome_available=True,
+            proxy_running=True,
+            active_browses=0,
+            queued_browses=0,
+        )
+        assert h_future_engine.engine == "camoucat"

@@ -15,7 +15,7 @@ class StubManager:
 
     def health(self, proxy_running: bool) -> HealthResponse:
         return HealthResponse(
-            ok=self.health_state in ("uninitialized", "ready"),
+            ok=self.health_state in ("uninitialized", "idle", "ready", "launching", "recycling"),
             engine="playwright+chrome",
             browser_version="131.0.0.0" if self.health_state == "ready" else None,
             state=self.health_state,
@@ -32,11 +32,14 @@ class StubManager:
             raise self.exc
         return self.response
 
+    def start_background_tasks(self):
+        self.bg_started = getattr(self, "bg_started", 0) + 1
+
     async def startup(self):
         pass
 
     async def shutdown(self):
-        pass
+        self.shutdown_called = getattr(self, "shutdown_called", 0) + 1
 
 
 def test_healthz_endpoint():
@@ -169,3 +172,22 @@ def test_browse_unexpected_error_hides_traceback():
         assert "Traceback" not in text
         assert "/etc/foo" not in text
         assert r.json()["error_code"] == "internal_error"
+
+
+def test_lifespan_starts_background_tasks_without_warm_start_and_reports_idle_healthy():
+    mgr = StubManager(health_state="idle")
+    app = create_app(settings=Settings(), manager=mgr, start_proxy=False, warm_start=False)
+    with TestClient(app) as client:
+        assert getattr(mgr, "bg_started", 0) == 1
+        r = client.get("/healthz")
+        assert r.status_code == 200
+        body = r.json()
+        assert body["ok"] is True
+        assert body["state"] == "idle"
+        assert "requests_since_launch" in body
+        assert "total_requests" in body
+        assert "browser_uptime_s" in body
+        assert "rss_mb" in body
+        assert "idle_shutdowns" in body
+        assert "recycles" in body
+    assert getattr(mgr, "shutdown_called", 0) == 1
