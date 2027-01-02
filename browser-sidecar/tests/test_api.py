@@ -80,6 +80,25 @@ def test_browse_validation_error_returns_422():
         assert r.status_code == 422
         r2 = client.post("/v1/browse", json={"url": "https://example.com", "timeout_ms": 100})
         assert r2.status_code == 422
+        r3 = client.post("/v1/browse", json={"url": "https://example.com", "text_mode": "invalid"})
+        assert r3.status_code == 422
+
+
+def test_browse_accepts_text_mode_full_and_empty_actions():
+    resp = BrowseResponse(ok=True, status=200, title="Doc", text_excerpt="Full text", images=[])
+    mgr = StubManager(response=resp)
+    app = create_app(settings=Settings(), manager=mgr, start_proxy=False)
+    with TestClient(app) as client:
+        r = client.post(
+            "/v1/browse",
+            json={"url": "https://example.com/article", "actions": [], "text_mode": "full"},
+        )
+        assert r.status_code == 200
+        body = r.json()
+        assert body["ok"] is True
+        assert body["images"] == []
+        assert body["engine_used"] == "playwright+chrome"
+        assert body["text_excerpt"] == "Full text"
 
 
 def test_browse_queue_full_returns_503():

@@ -156,6 +156,7 @@ services:
       MAX_IMAGE_BYTES: ${BROWSER_MAX_IMAGE_BYTES:-1500000}
       MAX_QUEUE_DEPTH: ${BROWSER_MAX_QUEUE_DEPTH:-4}
       MAX_SCREENSHOTS: ${BROWSER_MAX_SCREENSHOTS:-3}
+      MAX_TEXT_FULL_BYTES: ${BROWSER_MAX_TEXT_FULL_BYTES:-24576}
       MAX_TOTAL_IMAGE_BYTES: ${BROWSER_MAX_TOTAL_IMAGE_BYTES:-4000000}
     image: ${JCR_REGISTRY:-ghcr.io}${JCR_REGISTRY:+/ghcr}/xyonium/firecrawl-browser-sidecar@sha256:6865576029b41ce85f3563dffbfdcd4fcd68b8dc2f780110cdd8d99e84da61d3
     init: true
@@ -222,7 +223,7 @@ services:
               destructiveHint: false,
               openWorldHint: true
             },
-            description: "Navigate one http(s) URL in real Google Chrome, perform optional UI actions in order, and return a text summary plus MCP image content blocks for screenshots. This tool is independent from firecrawl_scrape. Use firecrawl_scrape for page text or Markdown; use firecrawl_browser when you need visual screenshots, clicking, scrolling, waiting, or pressing keys. Default action: one viewport screenshot. Supported actions: wait, scroll, click, press, screenshot. Max 10 actions; max 3 screenshots; timeout_ms 5000-60000. No arbitrary JavaScript evaluation, file upload, downloads, or iframe targeting. Do not use this for bulk extraction: firecrawl_scrape is faster and returns cleaner text.",
+            description: "Navigate one http(s) URL in real Google Chrome, perform optional UI actions in order, and return a text summary plus MCP image content blocks for screenshots. This tool is independent from firecrawl_scrape. Use firecrawl_scrape first for page text or Markdown. Use firecrawl_browser for visual screenshots, clicking, scrolling, waiting, or pressing keys, or as an explicit fallback after firecrawl_scrape fails with 403/429/503, SCRAPE_ALL_ENGINES_FAILED, timeout, or an empty/JS-required/anti-bot page: pass actions: [] and text_mode: full for text-only recovery, or omit actions for a diagnostic screenshot. Default action: one viewport screenshot. Supported actions: wait, scroll, click, press, screenshot. Max 10 actions; max 3 screenshots; timeout_ms 5000-60000. No arbitrary JavaScript evaluation, file upload, downloads, or iframe targeting. Do not use this for bulk extraction: firecrawl_scrape is faster and returns cleaner text.",
             parameters: z.object({
               url: z.string().trim().min(1).describe("Direct http(s) URL to open in a fresh isolated browser context."),
               actions: z.array(z.union([
@@ -267,6 +268,7 @@ services:
                 })
               ]).optional().describe("Viewport preset (desktop 1280x800 default, mobile 390x844) or explicit size."),
               timeout_ms: z.number().int().min(5000).max(60000).optional().describe("Overall browse timeout; default 30000."),
+              text_mode: z.enum(["excerpt", "full"]).optional().describe("Text budget: excerpt uses ~6 KiB (default); full uses ~24 KiB for text recovery. Does not affect screenshots."),
               include_elements: z.boolean().optional().describe("Include up to 30 visible interactive element hints.")
             }),
             execute: async (args2) => {
@@ -292,6 +294,7 @@ services:
               if (args2.actions !== undefined) requestBody.actions = args2.actions;
               if (args2.viewport !== undefined) requestBody.viewport = args2.viewport;
               if (args2.timeout_ms !== undefined) requestBody.timeout_ms = args2.timeout_ms;
+              if (args2.text_mode !== undefined) requestBody.text_mode = args2.text_mode;
               if (args2.include_elements !== undefined) requestBody.include_elements = args2.include_elements;
               let resp;
               try {
@@ -335,6 +338,7 @@ services:
               }
               const lines = [];
               lines.push("Browser result: " + (payload.final_url || args2.url));
+              lines.push("Engine: " + String(payload.engine_used || "playwright+chrome"));
               if (payload.title) lines.push("Title: " + String(payload.title));
               if (payload.status !== null && payload.status !== undefined) lines.push("HTTP status: " + payload.status);
               lines.push("Outcome: " + (payload.ok ? "ok" : "partial or failed"));
@@ -372,6 +376,12 @@ services:
               const images = Array.isArray(payload.images) ? payload.images : [];
               if (images.length) {
                 lines.push("Screenshots: " + images.length + " image content block(s) follow.");
+              }
+              const blockedStatus = Number(payload.status) === 401 || Number(payload.status) === 403 || Number(payload.status) === 429 || Number(payload.status) === 503;
+              if (blockedStatus) {
+                lines.push("[recovery] next_tool=none reason=browser_blocked hint=\"Stop retrying if a CAPTCHA, login wall, or IP block is shown and report it to the user.\"");
+              } else if (!payload.ok) {
+                lines.push("[recovery] next_tool=none reason=browser_failed hint=\"Inspect the step error; if the page is still inaccessible, stop and report it to the user.\"");
               }
               const content = [{ type: "text", text: lines.join("\n") }];
               for (const image of images) {
@@ -902,26 +912,36 @@ services:
               c = c.replace("  registerGovTools(server, getClient);", "  registerGovTools(server, getClient);\n" + browserToolCode);
               modified = true; logs.push("browser-tool");
             }
-            if (!c.includes("firecrawl_browser for visual") && c.includes("When the user needs a PDF or Office document itself")) {
-              c = c.replace("When the user needs a PDF or Office document itself", "Use firecrawl_browser for visual screenshots or interactive UI actions (wait, scroll, click, press, screenshot); firecrawl_scrape does not support browser actions or screenshot output. When the user needs a PDF or Office document itself");
+            if (!c.includes("firecrawl_browser for visual screenshots or interactive UI actions") && c.includes("When the user needs a PDF or Office document itself")) {
+              c = c.replace("When the user needs a PDF or Office document itself", "Use firecrawl_browser for visual screenshots or interactive UI actions (wait, scroll, click, press, screenshot), or as an explicit fallback after firecrawl_scrape fails with 403/429/503, timeout, or an empty/JS-required/anti-bot page (use actions: [] and text_mode: full for text-only recovery); firecrawl_scrape does not support browser actions, screenshot output, or proxies stealth/enhanced. When the user needs a PDF or Office document itself");
               modified = true; logs.push("scrape-browser-guidance");
             }
             if (!c.includes("firecrawl_read_image for one image URL (mode: \"image\" or \"ocr\")") && c.includes("including firecrawl_map for site URL discovery, firecrawl_gov_search for US government legal and regulatory sources, firecrawl_research_* for papers and proteins, and firecrawl_developer_search")) {
               c = c.replace("including firecrawl_map for site URL discovery, firecrawl_gov_search for US government legal and regulatory sources, firecrawl_research_* for papers and proteins, and firecrawl_developer_search", "including firecrawl_map for site URL discovery, firecrawl_gov_search for US government legal and regulatory sources, firecrawl_research_* for papers and proteins, firecrawl_read_image for one image URL (mode: \"image\" or \"ocr\"), and firecrawl_developer_search");
               modified = true; logs.push("keyless-read-image-guidance");
             }
-            // 15p. Add browser guidance to server-level instructions and remove the
-            // contradictory upstream "screenshots" claim from scrape description.
+            // 15p. Add browser fallback guidance to server-level instructions and remove
+            // contradictory upstream claims from scrape description.
+            const browserFallbackGuidance = "Use firecrawl_browser for screenshots or interactive browser actions (wait, scroll, click, press, screenshot), or as an explicit fallback after firecrawl_scrape fails with 403/429/503, SCRAPE_ALL_ENGINES_FAILED, timeout, or an empty/JS-required/anti-bot page (use actions: [] and text_mode: full for text-only recovery). firecrawl_scrape does not support browser actions, screenshot output, or proxies stealth/enhanced. Do not escalate on 404/410 or 401 login walls; for short HTTP 200 scrapes, retry firecrawl_scrape once with onlyMainContent: false first.";
             if (!c.includes("firecrawl_browser for screenshots or interactive browser actions")) {
               c = c.replace(
                 "firecrawl_scrape retrieves one supplied page.",
-                "firecrawl_scrape retrieves one supplied page. Use firecrawl_browser for screenshots or interactive browser actions (wait, scroll, click, press, screenshot); firecrawl_scrape does not support browser actions or screenshot output."
+                "firecrawl_scrape retrieves one supplied page. " + browserFallbackGuidance
               );
               c = c.replace(
                 "firecrawl_scrape retrieves one supplied page, and firecrawl_map",
-                "firecrawl_scrape retrieves one supplied page. Use firecrawl_browser for screenshots or interactive browser actions (wait, scroll, click, press, screenshot); firecrawl_scrape does not support browser actions or screenshot output. Also firecrawl_map"
+                "firecrawl_scrape retrieves one supplied page. " + browserFallbackGuidance + " Also firecrawl_map"
+              );
+              c = c.replace(
+                "firecrawl_scrape with a url retrieves one supplied page.",
+                "firecrawl_scrape with a url retrieves one supplied page. " + browserFallbackGuidance
               );
               modified = true; logs.push("browser-instructions");
+            }
+            const staleBrowserActions = "Browser actions can change the live page when interactive actions are enabled.";
+            if (c.includes(staleBrowserActions)) {
+              c = c.replaceAll(staleBrowserActions, "");
+              modified = true; logs.push("remove-stale-browser-actions");
             }
             const escapedBacktick = "\\" + backtick;
             const screenshotClaim = "captured " + escapedBacktick + "network" + escapedBacktick + " responses, screenshots or branding data";
@@ -1011,6 +1031,8 @@ services:
             if (!c.includes("FIRECRAWL_BROWSER_URL")) warnings.push("firecrawl_browser env missing in " + f);
             if (!c.includes("firecrawl_browser for screenshots or interactive browser actions")) warnings.push("browser instruction guidance missing in " + f);
             if (c.includes("screenshots or branding data")) warnings.push("scrape screenshot claim remains in " + f);
+            if (c.includes("Browser actions can change the live page when interactive actions are enabled")) warnings.push("stale browser-actions claim remains in " + f);
+            if (!c.includes("text_mode: z.enum")) warnings.push("firecrawl_browser text_mode missing in " + f);
             if (c.includes("Scrape one URL") && (!c.includes("does not return image pixels") || !c.includes("mode: \"ocr\""))) warnings.push("scrape image/OCR guidance missing in " + f);
             if (c.includes("firecrawl_search") && !c.includes("**SearXNG !bang:**")) warnings.push("!bang missing in " + f);
           }

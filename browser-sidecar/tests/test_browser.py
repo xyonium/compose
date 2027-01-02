@@ -1,10 +1,12 @@
 import asyncio
 import base64
+import logging
 import pytest
 
 from app.browser import (
     BrowserManager,
     BrowserUnavailableError,
+    PlaywrightChromeEngine,
     PlaywrightSession,
     QueueFullError,
     StepExecutionError,
@@ -22,6 +24,7 @@ class FakeSession:
         self.scroll_y = 0
         self.scroll_height = 2400
         self.steps_seen = []
+        self.snapshot_calls = []
 
     async def navigate(self, url: str, timeout_ms: int):
         self.navigated_url = url
@@ -61,16 +64,24 @@ class FakeSession:
             quality=80 if action.format == "jpeg" else None,
         ), len(raw)
 
-    async def snapshot(self, include_elements: bool, timeout_ms: int):
+    async def snapshot(self, include_elements: bool, timeout_ms: int, max_text_bytes: int | None = None):
+        self.snapshot_calls.append(
+            {"include_elements": include_elements, "timeout_ms": timeout_ms, "max_text_bytes": max_text_bytes}
+        )
         elements = None
         if include_elements:
             elements = [ElementInfo(role="button", name="OK", tag="button", selector="#ok")]
+        raw_text = self.behavior.get("text", "Hello visible text")
+        if max_text_bytes is not None:
+            text_excerpt = raw_text.encode("utf-8")[:max_text_bytes].decode("utf-8", errors="ignore")
+        else:
+            text_excerpt = raw_text
         return {
             "final_url": self.navigated_url,
             "title": "Example Page",
             "scroll_y": self.scroll_y,
             "scroll_height": self.scroll_height,
-            "text_excerpt": "Hello visible text",
+            "text_excerpt": text_excerpt,
             "elements": elements,
             "dialogs": self.dialogs,
         }
@@ -81,9 +92,10 @@ class FakeSession:
 
 
 class FakeEngine:
-    def __init__(self, behavior=None, fail_start=False):
+    def __init__(self, behavior=None, fail_start=False, engine_name="playwright+chrome"):
         self.behavior = behavior or {}
         self.fail_start = fail_start
+        self.engine_name = engine_name
         self.started = 0
         self.stopped = 0
         self.connected = False
@@ -279,6 +291,9 @@ class _FakePage:
             return self._shot_side_effect(kwargs)
         return b"small-img"
 
+    async def title(self):
+        return "Example Title"
+
     async def close(self):
         self.closed = True
 
@@ -294,6 +309,9 @@ class _FakeContext:
 
     async def route(self, pattern, fn):
         self.route_handler = fn
+
+    async def title(self):
+        return "Example Title"
 
     async def close(self):
         self.closed = True
@@ -429,6 +447,129 @@ def test_playwright_session_route_guard_and_popup_limit():
         await sess.close()
         assert pop1.closed is True
         assert ctx.closed is True
+
+    asyncio.run(run())
+
+
+def test_playwright_chrome_engine_name():
+    engine = PlaywrightChromeEngine(Settings())
+    assert engine.engine_name == "playwright+chrome"
+
+
+def test_browser_manager_text_mode_limits_and_engine_used():
+    async def run():
+        long_text = "A" * 30000
+        settings = Settings(max_text_excerpt_bytes=6144, max_text_full_bytes=24576)
+        engine = FakeEngine(behavior={"text": long_text}, engine_name="test+engine")
+        manager = BrowserManager(settings=settings, engine=engine, proxy_url_provider=lambda: "http://127.0.0.1:9999")
+
+        # Default (excerpt)
+        res_excerpt = await manager.browse(BrowseRequest(url="https://example.com"))
+        assert res_excerpt.ok is True
+        assert res_excerpt.engine_used == "test+engine"
+        assert len(res_excerpt.images) == 1
+        assert len(res_excerpt.text_excerpt.encode("utf-8")) == 6144
+        assert engine.sessions[0].snapshot_calls[-1]["max_text_bytes"] == 6144
+
+        # Full text mode
+        res_full = await manager.browse(BrowseRequest(url="https://example.com", text_mode="full"))
+        assert res_full.ok is True
+        assert res_full.engine_used == "test+engine"
+        assert len(res_full.text_excerpt.encode("utf-8")) == 24576
+        assert engine.sessions[1].snapshot_calls[-1]["max_text_bytes"] == 24576
+
+    asyncio.run(run())
+
+
+def test_browser_manager_empty_actions_no_screenshot_and_full_text():
+    async def run():
+        settings = Settings(max_text_excerpt_bytes=6144, max_text_full_bytes=12000)
+        engine = FakeEngine(behavior={"text": "B" * 15000})
+        manager = BrowserManager(settings=settings, engine=engine, proxy_url_provider=lambda: "http://127.0.0.1:9999")
+
+        req = BrowseRequest(url="https://example.com", actions=[], text_mode="full")
+        res = await manager.browse(req)
+        assert res.ok is True
+        assert res.images == []
+        assert res.steps == []
+        assert res.title == "Example Page"
+        assert res.status == 200
+        assert res.scroll_y == 0
+        assert res.scroll_height == 2400
+        assert res.engine_used == "playwright+chrome"
+        assert len(res.text_excerpt.encode("utf-8")) == 12000
+        assert not any(step[0] == "screenshot" for step in engine.sessions[0].steps_seen)
+
+    asyncio.run(run())
+
+
+def test_browser_manager_navigation_failure_passes_text_limit_and_engine_used():
+    async def run():
+        settings = Settings(max_text_excerpt_bytes=6144, max_text_full_bytes=16384)
+        engine = FakeEngine(
+            behavior={"nav_error": "net::ERR_CONNECTION_REFUSED", "text": "C" * 20000},
+            engine_name="fake+chrome",
+        )
+        manager = BrowserManager(settings=settings, engine=engine, proxy_url_provider=lambda: "http://127.0.0.1:9999")
+
+        res = await manager.browse(BrowseRequest(url="https://example.com", text_mode="full"))
+        assert res.ok is False
+        assert res.error_code == "navigation_failed"
+        assert res.engine_used == "fake+chrome"
+        assert engine.sessions[0].snapshot_calls[-1]["max_text_bytes"] == 16384
+        assert len(res.text_excerpt.encode("utf-8")) == 16384
+
+    asyncio.run(run())
+
+
+def test_playwright_session_snapshot_respects_max_text_bytes_utf8():
+    async def run():
+        cjk = "测试" * 5000  # 30000 UTF-8 bytes
+        settings = Settings(max_text_excerpt_bytes=6144, max_text_full_bytes=24576)
+        page = _FakePage(eval_result={"y": 10, "h": 500, "text": cjk})
+        sess = PlaywrightSession(_FakeContext(), page, settings, (1280, 800))
+
+        # Default falls back to max_text_excerpt_bytes
+        snap_default = await sess.snapshot(include_elements=False, timeout_ms=2000)
+        assert len(snap_default["text_excerpt"].encode("utf-8")) <= 6144
+        assert snap_default["text_excerpt"].startswith("测试")
+
+        # Explicit full limit
+        snap_full = await sess.snapshot(include_elements=False, timeout_ms=2000, max_text_bytes=24576)
+        assert len(snap_full["text_excerpt"].encode("utf-8")) <= 24576
+        assert len(snap_full["text_excerpt"].encode("utf-8")) > 6144
+
+        # Multibyte boundary safety (10 bytes fits 1 CJK char + 0 partial chars => 9 bytes = 3 chars? No, 3*3=9 bytes)
+        snap_small = await sess.snapshot(include_elements=False, timeout_ms=2000, max_text_bytes=10)
+        assert snap_small["text_excerpt"].encode("utf-8") == "测试测".encode("utf-8")
+
+    asyncio.run(run())
+
+
+def test_browser_manager_access_log_omits_query_and_secrets(caplog):
+    async def run():
+        engine = FakeEngine()
+        manager = BrowserManager(settings=Settings(), engine=engine, proxy_url_provider=lambda: "http://127.0.0.1:9999")
+        with caplog.at_level(logging.INFO, logger="browser_sidecar.browser"):
+            res = await manager.browse(
+                BrowseRequest(
+                    url="https://example.com/path?token=supersecret&foo=bar",
+                    actions=[],
+                    text_mode="full",
+                )
+            )
+        assert res.ok is True
+        records = [r.getMessage() for r in caplog.records if "browse " in r.getMessage()]
+        assert len(records) == 1
+        line = records[0]
+        assert "host=example.com" in line
+        assert "status=200" in line
+        assert "ok=True" in line
+        assert "error_code=-" in line
+        assert "text_mode=full" in line
+        assert "duration_ms=" in line
+        assert "supersecret" not in line
+        assert "foo=bar" not in line
 
     asyncio.run(run())
 

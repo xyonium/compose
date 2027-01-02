@@ -54,6 +54,7 @@ class Settings:
     max_total_image_bytes: int = 4_000_000
     max_full_page_height: int = 10_000
     max_text_excerpt_bytes: int = 6144
+    max_text_full_bytes: int = 24576
     max_elements: int = 30
     chrome_no_sandbox: bool = True
     chrome_channel: str = "chrome"
@@ -89,6 +90,9 @@ class Settings:
             ),
             max_text_excerpt_bytes=_parse_int(
                 os.getenv("MAX_TEXT_EXCERPT_BYTES"), 6144, minimum=512, maximum=32768
+            ),
+            max_text_full_bytes=_parse_int(
+                os.getenv("MAX_TEXT_FULL_BYTES"), 24576, minimum=6144, maximum=65536
             ),
             max_elements=_parse_int(
                 os.getenv("MAX_ELEMENTS"), 30, minimum=1, maximum=100

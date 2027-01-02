@@ -84,11 +84,17 @@ class BrowserSession(Protocol):
         timeout_ms: int,
         remaining_total_bytes: int,
     ) -> tuple[ImageResult, int]: ...
-    async def snapshot(self, include_elements: bool, timeout_ms: int) -> dict[str, Any]: ...
+    async def snapshot(
+        self,
+        include_elements: bool,
+        timeout_ms: int,
+        max_text_bytes: int | None = None,
+    ) -> dict[str, Any]: ...
     async def close(self, timeout_s: float = 5.0) -> None: ...
 
 
 class BrowserEngine(Protocol):
+    engine_name: str
     browser_version: str | None
 
     def chrome_available(self) -> bool: ...
@@ -503,7 +509,12 @@ class PlaywrightSession:
             len(raw_bytes),
         )
 
-    async def snapshot(self, include_elements: bool, timeout_ms: int) -> dict[str, Any]:
+    async def snapshot(
+        self,
+        include_elements: bool,
+        timeout_ms: int,
+        max_text_bytes: int | None = None,
+    ) -> dict[str, Any]:
         final_url: str | None = None
         title: str | None = None
         scroll_y = 0
@@ -535,7 +546,8 @@ class PlaywrightSession:
             scroll_y = int(info.get("y", 0))
             scroll_height = int(info.get("h", 0))
             raw_text = str(info.get("text", "")).strip()
-            text_excerpt = truncate_utf8(raw_text, self._settings.max_text_excerpt_bytes)
+            text_limit = self._settings.max_text_excerpt_bytes if max_text_bytes is None else max_text_bytes
+            text_excerpt = truncate_utf8(raw_text, text_limit)
         except Exception:
             pass
 
@@ -577,6 +589,8 @@ class PlaywrightSession:
 
 class PlaywrightChromeEngine:
     """Vanilla Playwright driving real Google Chrome (channel='chrome', headed under Xvfb)."""
+
+    engine_name: str = "playwright+chrome"
 
     def __init__(self, settings: Settings) -> None:
         self._settings = settings
@@ -799,7 +813,8 @@ class BrowserManager:
                 await self._ensure_engine()
                 session = await self._engine.open_session(viewport)
 
-            return await self._run_session(session, req, deadline)
+            res = await self._run_session(session, req, deadline)
+            return res
         finally:
             if session is not None:
                 try:
@@ -820,25 +835,58 @@ class BrowserManager:
         req: BrowseRequest,
         deadline: float,
     ) -> BrowseResponse:
+        started_at = time.monotonic()
+        engine_used = self._engine.engine_name
+        text_limit = (
+            self._settings.max_text_full_bytes
+            if req.text_mode == "full"
+            else self._settings.max_text_excerpt_bytes
+        )
+
+        def _finish(res: BrowseResponse) -> BrowseResponse:
+            host = urlsplit(req.url).hostname or ""
+            duration_ms = int((time.monotonic() - started_at) * 1000)
+            logger.info(
+                "browse host=%s status=%s ok=%s error_code=%s text_mode=%s duration_ms=%d",
+                host,
+                res.status,
+                res.ok,
+                res.error_code or "-",
+                req.text_mode,
+                duration_ms,
+            )
+            return res
+
         nav_left = _remaining_ms(deadline)
         if nav_left < 500:
-            return BrowseResponse(
-                ok=False,
-                error_code="timeout",
-                error_message="Request timeout exhausted before navigation",
+            return _finish(
+                BrowseResponse(
+                    ok=False,
+                    engine_used=engine_used,
+                    error_code="timeout",
+                    error_message="Request timeout exhausted before navigation",
+                )
             )
 
         try:
             nav = await session.navigate(req.url, nav_left)
         except StepExecutionError as exc:
-            snap = await session.snapshot(include_elements=False, timeout_ms=2000)
-            return BrowseResponse(
-                ok=False,
-                final_url=snap.get("final_url"),
-                title=snap.get("title"),
-                dialogs=snap.get("dialogs", []),
-                error_code=exc.code,
-                error_message=exc.message,
+            snap = await session.snapshot(
+                include_elements=False,
+                timeout_ms=2000,
+                max_text_bytes=text_limit,
+            )
+            return _finish(
+                BrowseResponse(
+                    ok=False,
+                    final_url=snap.get("final_url"),
+                    title=snap.get("title"),
+                    text_excerpt=str(snap.get("text_excerpt", "")),
+                    engine_used=engine_used,
+                    dialogs=snap.get("dialogs", []),
+                    error_code=exc.code,
+                    error_message=exc.message,
+                )
             )
 
         steps: list[StepResult] = []
@@ -938,19 +986,23 @@ class BrowserManager:
         snap = await session.snapshot(
             include_elements=req.include_elements,
             timeout_ms=max(1000, min(3000, _remaining_ms(deadline) or 1000)),
+            max_text_bytes=text_limit,
         )
-        return BrowseResponse(
-            ok=error_code is None,
-            final_url=snap.get("final_url") or nav.get("final_url"),
-            status=nav.get("status"),
-            title=snap.get("title") or nav.get("title"),
-            scroll_y=int(snap.get("scroll_y", 0)),
-            scroll_height=int(snap.get("scroll_height", 0)),
-            steps=steps,
-            text_excerpt=str(snap.get("text_excerpt", "")),
-            images=images,
-            elements=snap.get("elements"),
-            dialogs=list(snap.get("dialogs", [])),
-            error_code=error_code,
-            error_message=error_message,
+        return _finish(
+            BrowseResponse(
+                ok=error_code is None,
+                final_url=snap.get("final_url") or nav.get("final_url"),
+                status=nav.get("status"),
+                title=snap.get("title") or nav.get("title"),
+                scroll_y=int(snap.get("scroll_y", 0)),
+                scroll_height=int(snap.get("scroll_height", 0)),
+                steps=steps,
+                text_excerpt=str(snap.get("text_excerpt", "")),
+                engine_used=engine_used,
+                images=images,
+                elements=snap.get("elements"),
+                dialogs=list(snap.get("dialogs", [])),
+                error_code=error_code,
+                error_message=error_message,
+            )
         )

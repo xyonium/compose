@@ -172,6 +172,13 @@ class BrowseRequest(StrictModel):
     viewport: Union[Literal["desktop", "mobile"], ViewportSize] = "desktop"
     timeout_ms: int = Field(default=30000, ge=5000, le=60000)
     include_elements: bool = False
+    text_mode: Literal["excerpt", "full"] = Field(
+        default="excerpt",
+        description=(
+            "Visible text budget for text_excerpt: 'excerpt' uses MAX_TEXT_EXCERPT_BYTES "
+            "(default 6144), 'full' uses MAX_TEXT_FULL_BYTES (default 24576)."
+        ),
+    )
 
     @model_validator(mode="after")
     def _check_screenshot_count(self) -> "BrowseRequest":
@@ -229,6 +236,7 @@ class BrowseResponse(StrictModel):
     scroll_height: int = 0
     steps: list[StepResult] = Field(default_factory=list)
     text_excerpt: str = ""
+    engine_used: str = "playwright+chrome"
     images: list[ImageResult] = Field(default_factory=list)
     elements: Optional[list[ElementInfo]] = None
     dialogs: list[str] = Field(default_factory=list)

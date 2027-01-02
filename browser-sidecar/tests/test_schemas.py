@@ -1,7 +1,8 @@
 import pytest
 from pydantic import ValidationError
 
-from app.schemas import BrowseRequest, ScreenshotAction
+from app.config import Settings
+from app.schemas import BrowseRequest, BrowseResponse, ScreenshotAction
 
 
 class TestBrowseRequestSchema:
@@ -11,6 +12,7 @@ class TestBrowseRequestSchema:
         assert req.resolved_viewport() == (1280, 800)
         assert req.timeout_ms == 30000
         assert req.include_elements is False
+        assert req.text_mode == "excerpt"
         assert len(req.actions) == 1
         assert isinstance(req.actions[0], ScreenshotAction)
         assert req.actions[0].format == "jpeg"
@@ -73,6 +75,22 @@ class TestBrowseRequestSchema:
     def test_empty_actions_allowed(self) -> None:
         req = BrowseRequest(url="https://example.com", actions=[])
         assert req.actions == []
+        req_full = BrowseRequest(url="https://example.com", actions=[], text_mode="full")
+        assert req_full.actions == []
+        assert req_full.text_mode == "full"
+
+    def test_text_mode_validation(self) -> None:
+        assert BrowseRequest(url="https://example.com").text_mode == "excerpt"
+        assert BrowseRequest(url="https://example.com", text_mode="excerpt").text_mode == "excerpt"
+        assert BrowseRequest(url="https://example.com", text_mode="full").text_mode == "full"
+        with pytest.raises(ValidationError):
+            BrowseRequest(url="https://example.com", text_mode="summary")
+
+    def test_browse_response_engine_used_default(self) -> None:
+        resp = BrowseResponse(ok=True)
+        assert resp.engine_used == "playwright+chrome"
+        resp_custom = BrowseResponse(ok=True, engine_used="custom-engine")
+        assert resp_custom.engine_used == "custom-engine"
 
     def test_wait_action_validation(self) -> None:
         with pytest.raises(ValidationError):
@@ -148,3 +166,27 @@ class TestBrowseRequestSchema:
     def test_disallowed_js_eval_action(self) -> None:
         with pytest.raises(ValidationError):
             BrowseRequest(url="https://example.com", actions=[{"type": "eval", "script": "1+1"}])
+
+
+class TestTextConfig:
+    def test_text_limit_defaults(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.delenv("MAX_TEXT_EXCERPT_BYTES", raising=False)
+        monkeypatch.delenv("MAX_TEXT_FULL_BYTES", raising=False)
+        cfg = Settings.from_env()
+        assert cfg.max_text_excerpt_bytes == 6144
+        assert cfg.max_text_full_bytes == 24576
+
+    def test_max_text_full_bytes_env_and_bounds(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("MAX_TEXT_FULL_BYTES", "6144")
+        assert Settings.from_env().max_text_full_bytes == 6144
+
+        monkeypatch.setenv("MAX_TEXT_FULL_BYTES", "65536")
+        assert Settings.from_env().max_text_full_bytes == 65536
+
+        monkeypatch.setenv("MAX_TEXT_FULL_BYTES", "6143")
+        with pytest.raises(ValueError):
+            Settings.from_env()
+
+        monkeypatch.setenv("MAX_TEXT_FULL_BYTES", "65537")
+        with pytest.raises(ValueError):
+            Settings.from_env()

@@ -42,6 +42,7 @@ Request body:
 
 - `url` (string, required): `http://` or `https://` URL. SSRF/policy violations return HTTP `400`.
 - `actions` (array, optional, default `[{"type": "screenshot"}]`, max `10`, max `3` screenshots):
+  - Pass `actions: []` for a text-only, no-screenshot browse (still returns `text_excerpt`, `title`, `status`, scroll metrics, and optional `elements`, with `images: []`).
   - `wait`: `{"type": "wait", "ms": 100..15000, "selector": "<css>", "state": "visible"|"attached"|"hidden"}` (requires `ms` or `selector`; `state` defaults to `"visible"`; capped at 15s).
   - `scroll`: `{"type": "scroll", "direction": "down"|"up", "amount": 100..5000, "to": "top"|"bottom", "selector": "<css>"}` (defaults to `direction="down", amount=800`; `to` cannot be combined with `direction`/`amount`).
   - `click`: `{"type": "click", "selector": "<css>", "text": "<str>", "role": "<aria-role>", "name": "<str>", "nth": 0..100}` (requires at least one of `selector`, `text`, or `role`; never uses `force=True`; fails fast on 0 matches or ambiguous multi-match without `nth`, returning candidate count).
@@ -50,6 +51,11 @@ Request body:
 - `viewport` (optional, default `"desktop"`): `"desktop"` (`1280x800`), `"mobile"` (`390x844`), or `{"width": 320..1920, "height": 320..1200}`.
 - `timeout_ms` (optional int, default `30000`): values outside `5000..60000` are **rejected** with HTTP `422`. Runtime timeout is further bounded by `BROWSER_TIMEOUT_MS`.
 - `include_elements` (optional bool, default `false`): include up to `30` compact visible interactive elements (`role`, `name`, `tag`, safe CSS `selector`, optional `type`/`href`).
+- `text_mode` (optional enum, default `"excerpt"`): controls UTF-8-safe truncation budget for `text_excerpt`. `"excerpt"` uses `MAX_TEXT_EXCERPT_BYTES` (default `6144`); `"full"` uses `MAX_TEXT_FULL_BYTES` (default `24576`).
+
+Response fields include `engine_used` (e.g., `"playwright+chrome"`) alongside `ok`, `final_url`, `status`, `title`, `scroll_y`, `scroll_height`, `steps`, `text_excerpt`, `images`, `elements`, `dialogs`, `error_code`, and `error_message`.
+
+Recommended text-recovery pattern from MCP: when `firecrawl_scrape` fails on JS-rendered or blocked pages, callers may explicitly fall back to `firecrawl_browser` with `actions: []` and `text_mode: "full"` to recover visible page text without incurring screenshot payload overhead.
 
 Response status codes:
 
@@ -93,7 +99,8 @@ Response status codes:
 | `MAX_IMAGE_BYTES` | `1500000` | Maximum bytes per screenshot |
 | `MAX_TOTAL_IMAGE_BYTES` | `4000000` | Maximum total screenshot bytes per request |
 | `MAX_FULL_PAGE_HEIGHT` | `10000` | Height cap (px) for `full_page` screenshots |
-| `MAX_TEXT_EXCERPT_BYTES` | `6144` | Max UTF-8 bytes for `text_excerpt` |
+| `MAX_TEXT_EXCERPT_BYTES` | `6144` | Max UTF-8 bytes for `text_excerpt` when `text_mode="excerpt"` |
+| `MAX_TEXT_FULL_BYTES` | `24576` | Max UTF-8 bytes for `text_excerpt` when `text_mode="full"` (range `6144..65536`) |
 | `MAX_ELEMENTS` | `30` | Max interactive elements returned when `include_elements=true` |
 | `CHROME_NO_SANDBOX` | `true` | Pass `--no-sandbox` / `--disable-setuid-sandbox` for container isolation |
 | `DISPLAY` | `:99` | X11 display started by `entrypoint.sh` |
