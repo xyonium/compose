@@ -26,7 +26,7 @@ def _parse_int(value: str | None, default: int, *, minimum: int, maximum: int) -
     return parsed
 
 
-_ALLOWED_BROWSER_ENGINES = frozenset({"chrome"})
+_ALLOWED_BROWSER_ENGINES = frozenset({"chrome", "camoucat"})
 
 
 def _parse_browser_engine(value: str | None, default: str = "chrome") -> str:

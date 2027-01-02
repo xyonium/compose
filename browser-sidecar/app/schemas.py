@@ -258,6 +258,7 @@ class HealthResponse(StrictModel):
         "error",
     ]
     display_available: bool
+    browser_available: Optional[bool] = None
     chrome_available: bool
     proxy_running: bool
     active_browses: int

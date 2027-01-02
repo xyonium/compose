@@ -299,9 +299,11 @@ class TestLifecycleConfigAndHealthSchema:
             engine="camoucat",
             state="idle",
             display_available=True,
+            browser_available=True,
             chrome_available=True,
             proxy_running=True,
             active_browses=0,
             queued_browses=0,
         )
         assert h_future_engine.engine == "camoucat"
+        assert h_future_engine.browser_available is True

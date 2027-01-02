@@ -21,6 +21,7 @@
 | `papers-service/` | paper-search-mcp 的替代（FastAPI，端口 3200）：research-proxy 的 /papers/* 上游。检索直连公开学术 API（镜像构建时打进 [paper-search](https://github.com/xyonium/paper-search) 仓库 tool.py 的全部直连适配器，含 scholar 三级链），read 轻量直连，读不了 404 由 shim 落 reach-mcp。镜像由 `papers-service-image` workflow 构建+钉版 | 手改源码，推送后自动出图+钉版；tool.py 升级后手动 workflow_dispatch |
 | `pdf-ocr/` | PDF/图片 OCR 适配器源码（FastAPI）：实现 RunPod MU serverless 契约（`POST /runpod/v2/{pod_id}/runsync`，PDF）与原生图片 OCR 端点（`POST /v1/ocr`，供 MCP `firecrawl_read_image` `mode: "ocr"` 调用），转发到自托管 MinerU。镜像由 `pdf-ocr-image` workflow 构建+钉版 | 手改源码，推送后自动出图+钉版 |
 | `browser-sidecar/` | 供 MCP `firecrawl_browser` 的内部浏览器 sidecar（FastAPI + Playwright + 真实 Google Chrome + Xvfb + 本地 SSRF 校验代理）：`POST /v1/browse` 支持 wait/scroll/click/press/screenshot，返回文本 + MCP image block。仅 `backend` 网络、无公开端口。镜像由 `browser-sidecar-image` workflow 构建+钉版 | 手改源码，推送后自动出图+钉版 |
+| `browser-camoucat/`（同 `browser-sidecar/` 代码） | 独立的 Camoucat（Gecko/Former Camoufox）强反爬 sidecar 镜像：`BROWSER_ENGINE=camoucat`，同一 `/v1/browse` API；Gecko SSRF 代理/DoH/WebRTC 加固；空闲自动关闭、按需占内存；仅 `backend` 网络、无公开端口。镜像由 `browser-camoucat-image` workflow 构建+钉版（约 6GB） | 手改源码，推送后自动出图+钉版 |
 
 ### firecrawl-mcp 速览（3.47+ 适配）
 
@@ -73,6 +74,16 @@
 - SearXNG 的引擎启停、海外 `1091`/国内 `1081` 出口分流和 `contact_url` 都在宿主机
   配置文件里维护，本仓库只负责服务定义与网络
 
+### browser-camoucat 速览
+
+- 与 `browser-sidecar` 共用 `browser-sidecar/app` 代码和 `/v1/browse` 契约，但**独立镜像/容器**；Camoucat 0.5.13 需要 `playwright<1.63`，不能与 Chrome 侧车的 Playwright 1.66.1 共用 venv。
+- 运行 `BROWSER_ENGINE=camoucat`；`firecrawl_browser` 在 `FIRECRAWL_BROWSER_CAMOUCAT_URL` 非空时暴露可选 `engine: "chrome" | "camoucat"`，默认 `chrome`；未配置时 schema 不暴露 `engine`。**不做自动切换**：Chrome 被 403/429/503 拦截时，`[recovery]` 提示 agent 显式重试一次 Camoucat。
+- 资源策略：`mem_limit: 3g`、并发 1、队列 2、`IDLE_SHUTDOWN_SECONDS=180`、`MAX_REQUESTS_PER_LAUNCH=25`、`MAX_BROWSER_AGE_SECONDS=1800`、`BROWSER_MAX_RSS_MB=2200`；空闲时只有 uvicorn+Xvfb（约几十到一百 MiB），浏览器按需冷启动。
+- Gecko SSRF 加固：本地 SSRF 代理 + `network.proxy.allow_hijacking_localhost`、`network.trr.mode=5`、关闭 HTTP/3、禁用 WebRTC/prefetch；与 `PlaywrightSession` 共用路由守卫和 context 隔离。
+- 限制/风险：Camoucat 是 beta（当前 159.0-beta.54），镜像约 6.1GB；对 TripAdvisor/Nopecha Cloudflare 等 IP/挑战型拦截仍可能失败，不能替代住宅代理/验证码策略。
+- 临时禁用：把 `FIRECRAWL_BROWSER_CAMOUCAT_URL` 置空并重启 MCP，即可从 schema/路由移除 Camoucat；Chrome 侧车不受影响。
+- 细节见 `browser-sidecar/README.md`
+
 ### browser-sidecar 速览
 
 - `firecrawl_browser` 通过 `FIRECRAWL_BROWSER_URL`（默认 `http://browser-sidecar:3200/v1/browse`）调用本栈内部服务；它不改变 `firecrawl_scrape`，也不依赖 Fire Engine。
@@ -117,6 +128,7 @@
 | `FIRECRAWL_IMAGE_OCR_TIMEOUT_MS` | `firecrawl_read_image` 在 `mode: "ocr"` 下请求 `pdf-ocr` `/v1/ocr` 的超时上限毫秒数（compose 默认 `120000`，同时作为 `?timeout_ms=` 传入） |
 | `FIRECRAWL_BROWSER_URL` | `firecrawl_browser` 调用的浏览器 sidecar 端点（compose 默认 `http://browser-sidecar:3200/v1/browse`，仅 `backend` 网络）；置空则该工具报未配置 |
 | `FIRECRAWL_BROWSER_TIMEOUT_MS` | MCP 侧调用 `firecrawl_browser` 的 HTTP 超时上限毫秒数（compose 默认 `90000`，实际取 `max(配置, timeout_ms+5000)` 并封顶 90s） |
+| `FIRECRAWL_BROWSER_CAMOUCAT_URL` | 可选 Camoucat 强反爬 sidecar 端点（compose 默认 `http://browser-camoucat:3200/v1/browse`）。置空则 MCP 不暴露 `engine` 参数、不路由 Camoucat；不自动回退 |
 | `BROWSER_MAX_CONCURRENT_BROWSES` / `BROWSER_MAX_QUEUE_DEPTH` | sidecar 并发浏览器与等待队列上限（compose 默认 `2` / `4`）；满队列返回 503 |
 | `BROWSER_ALLOWED_PORTS` | sidecar+SSRF 代理允许的目标端口（compose 默认 `80,443`）；调大前先评估内网暴露面 |
 | `IMAGE_OCR_MAX_BYTES` | `pdf-ocr` 服务 `POST /v1/ocr` 接受的原始图片字节上限（compose 默认 `10485760` 即 10 MiB，与 `FIRECRAWL_READ_IMAGE_MAX_BYTES` 对齐）；超限返回 413 |
@@ -278,13 +290,13 @@ compose 用本分支的 `docker-compose.yaml`（预合并单文件）；变量�
    `nuq-postgres` / `firecrawl-mcp-server`）按 ghcr 原名解析 digest，纯字面替换写回
    `${JCR_REGISTRY:-…}${JCR_REGISTRY:+…}/...` 模板行（`...@sha256:...`）。`workflow_dispatch` 的 `pin_mode`
    输入：`latest`（默认，解析上游最新——即升级通道）/ `keep`（保留旧产物里的 digest，
-   用于不升级只验证合并的受控运行）。4 个自研服务镜像不在此处钉——由本分支各自的
+   用于不升级只验证合并的受控运行）。5 个自研镜像不在此处钉——由本分支各自的
    build workflow 钉版。
    钉 digest 后镜像更新变成 compose 文件的 diff：新 digest → 文件变化 → 平台重建拉新镜像，
    digest 历史留在 git 里可回滚。
    redis / rabbitmq / foundationdb 是稳定第三方镜像，刻意保持浮动 tag 不钉。
 4. 校验合并结果：反向断言（不得出现 certresolver/真实域名）+ 关键配置哨兵 +
-   python 结构 smoke（YAML 解析 + 8 个钉版镜像 + env 模板保留），
+   python 结构 smoke（YAML 解析 + 9 个钉版镜像 + env 模板保留），
    再加仓库级 leakage gate（真实域名/标识串残留即失败），通过且有变化才提交推送
 
 上游若做了与 override 不兼容的改动（比如删除/重命名某个 service），Action 会**失败并通知**，

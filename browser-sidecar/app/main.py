@@ -10,6 +10,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
 from app.browser import (
+    BrowserEngine,
     BrowserManager,
     BrowserUnavailableError,
     PlaywrightChromeEngine,
@@ -23,6 +24,17 @@ from app.ssrf_proxy import SSRFProxy
 logger = logging.getLogger("browser_sidecar.main")
 
 
+def build_engine(settings: Settings) -> BrowserEngine:
+    """Select the configured browser engine; Camoucat is imported lazily."""
+    if settings.browser_engine == "chrome":
+        return PlaywrightChromeEngine(settings=settings)
+    if settings.browser_engine == "camoucat":
+        from app.camoucat_engine import CamoucatEngine
+
+        return CamoucatEngine(settings=settings)
+    raise ValueError(f"Unsupported browser_engine: {settings.browser_engine!r}")
+
+
 def create_app(
     *,
     settings: Settings | None = None,
@@ -34,7 +46,7 @@ def create_app(
     proxy = SSRFProxy(allowed_ports=cfg.allowed_ports) if start_proxy else None
 
     if manager is None:
-        engine = PlaywrightChromeEngine(settings=cfg)
+        engine = build_engine(cfg)
         browser_manager: Any = BrowserManager(
             settings=cfg,
             engine=engine,

@@ -10,8 +10,10 @@ Internal-only HTTP service providing hardened, SSRF-safe real Google Chrome brow
     - Real Google Chrome avoids headless-shell quirks and matches standard desktop rendering/font metrics with CJK font support.
     - No third-party browser forks or patched automation runtimes are required.
     - There is **no silent fallback** to bundled Chromium: if real Chrome or `DISPLAY` is missing, the sidecar fails clearly with `503 browser_unavailable`.
-- **Engine abstraction**: `BrowserEngine` / `BrowserSession` protocols live in `app/browser.py` so additional engines could be added later without changing the API or SSRF layers (only `PlaywrightChromeEngine` is implemented in v1).
-- **Internal-only**: No host ports are exposed by the image; configure Docker network membership and `shm_size` (e.g., `1gb` or `2gb`) in Compose.
+- **Engine abstraction**: `BrowserEngine` / `BrowserSession` protocols live in `app/browser.py` and share the same `BrowserManager` lifecycle/queue/SSRF proxy layer:
+  - `PlaywrightChromeEngine` (`BROWSER_ENGINE=chrome`, default): real Google Chrome (`channel="chrome"`, `headless=False`) under persistent `Xvfb`. Uses `requirements.txt` (`playwright==1.66.1`) and `Dockerfile`.
+  - `CamoucatEngine` (`BROWSER_ENGINE=camoucat`, optional separate image): Camoucat (Gecko) via lazy-imported `camoucat.async_api.AsyncCamoucat` (`headless=False`, `window=(1280, 800)`) under persistent `Xvfb`. Uses `requirements.camoucat.txt` (`camoucat==0.5.13`, which pins `playwright<1.63`) and `Dockerfile.camoucat`. Never bundled into the Chrome image.
+- **Internal-only**: No host ports are exposed by either image; configure Docker network membership and `shm_size` (e.g., `1gb` or `2gb`) in Compose.
 
 ## HTTP API
 
@@ -26,6 +28,7 @@ Returns service and browser lifecycle status **without** launching Chrome:
   "browser_version": "131.0.6778.0",
   "state": "ready",
   "display_available": true,
+  "browser_available": true,
   "chrome_available": true,
   "proxy_running": true,
   "active_browses": 0,
@@ -58,6 +61,7 @@ Health telemetry fields:
 - `rss_mb`: container/process-tree RSS in MiB (stdlib-only: cgroup v2 `memory.stat` `anon` -> cgroup v1 `memory.stat` `rss` -> cgroup v1 `memory.usage_in_bytes` -> `/proc/<pid>/status` `VmRSS` over self and descendants), or `null` if unavailable.
 - `idle_shutdowns`: number of idle shutdowns performed.
 - `recycles`: number of post-request recycles performed (request count, age, RSS, or disconnect).
+- `browser_available`: whether the selected engine's browser binary is installed and reachable (without downloading). `chrome_available` is retained as a backward-compatible alias equal to `browser_available`.
 
 ### `POST /v1/browse`
 
@@ -105,7 +109,7 @@ Response status codes:
 3. **Context Hardening & Lifecycle (`app/browser.py`)**:
    - Fresh ephemeral `BrowserContext` per request (no shared cookies/storage).
    - `service_workers="block"`, `accept_downloads=False`, downloads canceled immediately.
-   - Context route guard acts as defense-in-depth (aborts `file://`, `chrome://`, `ftp://`, disallowed `http(s)` targets, and non-`http(s)`/`about:` top-level navigations).
+   - Context route guard acts as defense-in-depth (aborts `file://`, `chrome://`, `resource://`, `moz-extension://`, `jar:`, `ftp://`, disallowed `http(s)` targets, and non-`http(s)`/`about:` top-level navigations).
    - JS dialogs are auto-dismissed and recorded (bounded).
    - At most `1` popup page is permitted; extra popups are closed immediately, and all popups/contexts are closed in a timeout-guarded `finally`.
    - Navigation uses `domcontentloaded` + bounded `load` wait (never `networkidle`).
@@ -134,8 +138,8 @@ Response status codes:
 | `MAX_TEXT_FULL_BYTES` | `24576` | Max UTF-8 bytes for `text_excerpt` when `text_mode="full"` (range `6144..65536`) |
 | `MAX_ELEMENTS` | `30` | Max interactive elements returned when `include_elements=true` |
 | `CHROME_NO_SANDBOX` | `true` | Pass `--no-sandbox` / `--disable-setuid-sandbox` for container isolation |
-| `BROWSER_ENGINE` | `chrome` | Browser engine selection (only `chrome` is supported; unknown values fail startup) |
-| `IDLE_SHUTDOWN_SECONDS` | `300` | Stop idle browser to `idle` after this many seconds (`0` disables; range `0..86400`) |
+| `BROWSER_ENGINE` | `chrome` | Browser engine selection (`chrome` or `camoucat`; unknown values fail startup). `camoucat` requires the separate Camoucat image (`Dockerfile.camoucat`) |
+| `IDLE_SHUTDOWN_SECONDS` | `300` (`180` in `Dockerfile.camoucat`) | Stop idle browser to `idle` after this many seconds (`0` disables; range `0..86400`) |
 | `MAX_REQUESTS_PER_LAUNCH` | `150` | Recycle browser to `idle` after this many requests (`0` disables; range `0..100000`) |
 | `MAX_BROWSER_AGE_SECONDS` | `3600` | Recycle browser to `idle` after this uptime in seconds (`0` disables; range `0..604800`) |
 | `BROWSER_MAX_RSS_MB` | `1400` | Recycle browser to `idle` when measured RSS reaches this MiB threshold (`0` disables; range `0..100000`) |
@@ -144,15 +148,33 @@ Response status codes:
 
 ## Docker Build
 
+Default Chrome sidecar image:
+
 ```bash
 docker build -t firecrawl-browser-sidecar ./browser-sidecar
 ```
 
-The image runs as non-root user `browser` under `tini` + `entrypoint.sh` (persistent Xvfb + uvicorn). Mount appropriate `shm_size` (e.g., `1gb`) when deploying via Compose.
+Separate Camoucat sidecar image (`camoucat==0.5.13` requires `playwright<1.63`, incompatible with the Chrome image's `playwright==1.66.1`):
+
+```bash
+docker build -f browser-sidecar/Dockerfile.camoucat -t firecrawl-browser-sidecar-camoucat ./browser-sidecar
+```
+
+Both images run as non-root user `browser` under `tini` + `entrypoint.sh` (persistent Xvfb + uvicorn). Mount appropriate `shm_size` (e.g., `1gb`) when deploying via Compose.
+
+### Camoucat Engine Hardening & Notes
+
+- **Lazy import**: `app/camoucat_engine.py` imports `camoucat` only inside `detect_camoucat_binary()` and `start()`, so the default Chrome venv/image never requires `camoucat`.
+- **No geoip / no telemetry**: `Dockerfile.camoucat` installs `camoucat==0.5.13` without the `geoip` extra and sets `CAMOUCAT_TELEMETRY=0` / `DO_NOT_TRACK=1`. Launch options explicitly pass `geoip=False` and `telemetry=False`.
+- **Gecko SSRF hardening**: Launches with `proxy={"server": proxy_url}`, `block_webrtc=True`, `headless=False` (persistent Xvfb `DISPLAY=:99`), `window=(1280, 800)`, and `firefox_user_prefs` forcing localhost/internal proxy routing (`network.proxy.allow_hijacking_localhost=true`, `network.proxy.no_proxies_on=""`, `network.proxy.socks_remote_dns=true`), disabling DoH (`network.trr.mode=5`), HTTP/3 (`network.http.http3.enable=false`), WebRTC/host ICE (`media.peerconnection.enabled=false` + `ice.proxy_only`/`proxy_only_if_behind_proxy`/`no_host`/`default_address_only`), and prefetch/speculative connections. Route guard also blocks `resource`, `moz-extension`, and `jar`.
+- **Fingerprint consistency**: `open_session()` reuses `PlaywrightSession` verbatim with a fresh `BrowserContext` per request and does **not** override `user_agent` or `locale`.
+- **Non-root browser cache**: `Dockerfile.camoucat` sets `HOME=/home/browser` and `XDG_CACHE_HOME=/home/browser/.cache` and runs `camoucat fetch` as user `browser`.
+- **Recommended idle timeout**: `Dockerfile.camoucat` defaults `IDLE_SHUTDOWN_SECONDS=180` (vs `300` for Chrome); all other lifecycle triggers (request count, age, RSS, drain barrier) are shared via `BrowserManager`.
+- **Image size risk**: `Dockerfile.camoucat` builds on `mcr.microsoft.com/playwright/python:v1.66.1-noble`, which bundles Chromium/Firefox/WebKit and yields a large image (~6 GB+). Slimming to a dedicated Python base with only Camoucat's OS libs is a future optimization.
 
 ## Testing
 
-Unit and contract tests (no Chrome required):
+Unit and contract tests (no Chrome or Camoucat required):
 
 ```bash
 /tmp/browser-sidecar-venv/bin/python -m pytest browser-sidecar/tests -q
@@ -162,6 +184,12 @@ Real Chrome integration tests (requires real Google Chrome and an active `DISPLA
 
 ```bash
 RUN_BROWSER_TESTS=1 /tmp/browser-sidecar-venv/bin/python -m pytest browser-sidecar/tests -q
+```
+
+Real Camoucat integration tests (inside the Camoucat image/venv with active `DISPLAY`/Xvfb):
+
+```bash
+RUN_BROWSER_TESTS=1 BROWSER_ENGINE=camoucat python3 -m pytest tests/test_integration.py -q
 ```
 
 ## Limitations (v1)

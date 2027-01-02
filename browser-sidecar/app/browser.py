@@ -46,6 +46,9 @@ _BLOCKED_NON_HTTP_SCHEMES = frozenset(
         "view-source",
         "ftp",
         "filesystem",
+        "resource",
+        "moz-extension",
+        "jar",
     }
 )
 _MAX_DIALOGS = 5
@@ -718,6 +721,9 @@ class PlaywrightChromeEngine:
         self._browser: Any = None
         self.browser_version: str | None = None
 
+    def browser_available(self) -> bool:
+        return self.chrome_available()
+
     def chrome_available(self) -> bool:
         return detect_chrome_binary() is not None
 
@@ -1073,11 +1079,16 @@ class BrowserManager:
             state = self._state if self._state != "ready" else "disconnected"
             version = None
 
-        chrome_ok = self._engine.chrome_available()
+        browser_ok = (
+            bool(self._engine.browser_available())
+            if hasattr(self._engine, "browser_available")
+            else bool(self._engine.chrome_available())
+        )
+        chrome_ok = bool(self._engine.chrome_available())
         display_ok = self._engine.display_available()
         ok = (
             proxy_running
-            and chrome_ok
+            and browser_ok
             and display_ok
             and state in ("uninitialized", "idle", "ready", "launching", "recycling")
         )
@@ -1091,6 +1102,7 @@ class BrowserManager:
             browser_version=version,
             state=state,
             display_available=display_ok,
+            browser_available=browser_ok,
             chrome_available=chrome_ok,
             proxy_running=proxy_running,
             active_browses=self._active,

@@ -286,6 +286,36 @@ services:
       MAX_REQUESTS_PER_LAUNCH: ${BROWSER_MAX_REQUESTS_PER_LAUNCH:-150}
       MAX_BROWSER_AGE_SECONDS: ${BROWSER_MAX_BROWSER_AGE_SECONDS:-3600}
       BROWSER_MAX_RSS_MB: ${BROWSER_MAX_RSS_MB:-1400}
+
+  # Camoucat sidecar（Gecko/Firefox 强反爬引擎；源码同 browser-sidecar/）。
+  # 独立镜像/容器，避免与 Chrome 的 playwright 版本冲突并隔离 OOM/升级风险。
+  # 默认不主动启动浏览器；空闲自动关闭，按需占用内存。
+  browser-camoucat:
+    image: ${JCR_REGISTRY:-ghcr.io}${JCR_REGISTRY:+/ghcr}/xyonium/firecrawl-browser-camoucat:latest
+    container_name: firecrawl-browser-camoucat
+    restart: unless-stopped
+    init: true
+    shm_size: "1g"
+    mem_limit: "3g"
+    cpus: 2.0
+    pids_limit: 512
+    environment:
+      BROWSER_ENGINE: camoucat
+      MAX_CONCURRENT_BROWSES: ${BROWSER_CAMOUCAT_MAX_CONCURRENT_BROWSES:-1}
+      MAX_QUEUE_DEPTH: ${BROWSER_CAMOUCAT_MAX_QUEUE_DEPTH:-2}
+      ALLOWED_PORTS: ${BROWSER_ALLOWED_PORTS:-80,443}
+      BROWSER_TIMEOUT_MS: ${BROWSER_TIMEOUT_MS:-60000}
+      MAX_SCREENSHOTS: ${BROWSER_MAX_SCREENSHOTS:-3}
+      MAX_IMAGE_BYTES: ${BROWSER_MAX_IMAGE_BYTES:-1500000}
+      MAX_TOTAL_IMAGE_BYTES: ${BROWSER_MAX_TOTAL_IMAGE_BYTES:-4000000}
+      MAX_FULL_PAGE_HEIGHT: ${BROWSER_MAX_FULL_PAGE_HEIGHT:-10000}
+      MAX_TEXT_FULL_BYTES: ${BROWSER_MAX_TEXT_FULL_BYTES:-24576}
+      IDLE_SHUTDOWN_SECONDS: ${BROWSER_CAMOUCAT_IDLE_SHUTDOWN_SECONDS:-180}
+      MAX_REQUESTS_PER_LAUNCH: ${BROWSER_CAMOUCAT_MAX_REQUESTS_PER_LAUNCH:-25}
+      MAX_BROWSER_AGE_SECONDS: ${BROWSER_CAMOUCAT_MAX_BROWSER_AGE_SECONDS:-1800}
+      BROWSER_MAX_RSS_MB: ${BROWSER_CAMOUCAT_MAX_RSS_MB:-2200}
+      CAMOUCAT_TELEMETRY: "0"
+      DO_NOT_TRACK: "1"
     networks:
       - backend
 
@@ -426,16 +456,10 @@ services:
         const cleanDesc = "LLM-based cleaning pass that removes residual boilerplate (cookie banners, ads, social widgets, breadcrumbs, comments) that onlyMainContent misses. Preserves headings, lists, tables, code blocks, links. Can combine with onlyMainContent. Auto-skipped (preserving original) if content exceeds model token limit. Recommended to enable for complex structured websites when speed is not critical. If the returned content is unexpectedly short or seems to be missing key content, try disabling this option and re-scraping.";
         const imageToolCode = "  server.addTool({\n    name: \"firecrawl_read_image\",\n    annotations: {\n      title: \"Firecrawl read image\",\n      readOnlyHint: true,\n      openWorldHint: true,\n      destructiveHint: false\n    },\n    description: \"Read one direct image URL. mode: \\\"image\\\" (default) returns the original image as an MCP image content block; mode: \\\"ocr\\\" sends the image bytes to the OCR backend and returns extracted Markdown text without an image block. firecrawl_scrape returns text and image URLs, not image pixels and not OCR; use firecrawl_scrape with formats: [\\\"images\\\"] or a Markdown image link to discover an image URL, then call this tool on that image URL. Accepts direct http(s) image URLs that return PNG, JPEG, WebP, or GIF; not web pages.\",\n    parameters: z.object({\n      url: z.string().trim().min(1).describe(\"Direct http(s) image URL (PNG, JPEG, WebP, or GIF), obtained from firecrawl_scrape image links or formats: [\\\"images\\\"]. Do not pass a web page URL.\"),\n      mode: z.enum([\"image\", \"ocr\"]).optional().describe(\"Output mode: \\\"image\\\" (default) returns the original image as an MCP image content block; \\\"ocr\\\" extracts Markdown text via the OCR backend and returns text only (no image block).\")\n    }),\n    execute: async (args2, { session, client: mcpClient }) => {\n      const url = String(args2.url).trim();\n      const mode = args2.mode === \"ocr\" ? \"ocr\" : \"image\";\n      let parsed;\n      try {\n        parsed = new URL(url);\n      } catch {\n        throw new UserError2(\"firecrawl_read_image requires a valid http(s) URL.\");\n      }\n      if (parsed.protocol !== \"http:\" && parsed.protocol !== \"https:\") {\n        throw new UserError2(\"firecrawl_read_image requires an http(s) image URL.\");\n      }\n      const origin = requestOrigin(mcpClient, session);\n      const client = getClient(session);\n      const data = await client.scrape(url, { formats: [\"rawBase64\"], origin });\n      const rawInput = typeof data?.rawBase64 === \"string\" ? data.rawBase64 : \"\";\n      const raw = rawInput.replace(/\\s+/g, \"\");\n      if (!raw) {\n        throw new UserError2(\"firecrawl_read_image received no image bytes. Pass a direct image URL, not a web page URL.\");\n      }\n      const bytes = Buffer.from(raw, \"base64\");\n      if (bytes.length === 0) {\n        throw new UserError2(\"firecrawl_read_image received invalid image data.\");\n      }\n      const contentType = String(data?.metadata?.contentType || \"\").split(\";\")[0].trim().toLowerCase();\n      const sig = bytes.subarray(0, 12).toString(\"latin1\");\n      let mimeType = \"\";\n      if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) mimeType = \"image/png\";\n      else if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) mimeType = \"image/jpeg\";\n      else if (sig.startsWith(\"GIF87a\") || sig.startsWith(\"GIF89a\")) mimeType = \"image/gif\";\n      else if (sig.startsWith(\"RIFF\") && sig.slice(8, 12) === \"WEBP\") mimeType = \"image/webp\";\n      else if (contentType === \"image/png\" || contentType === \"image/jpeg\" || contentType === \"image/webp\" || contentType === \"image/gif\") mimeType = contentType;\n      if (!mimeType) {\n        throw new UserError2(\"firecrawl_read_image only returns PNG, JPEG, WebP, or GIF images; this URL returned \" + (contentType || \"an unsupported content type\") + \".\");\n      }\n      const configured = Number(process.env.FIRECRAWL_READ_IMAGE_MAX_BYTES || 10485760);\n      const maxBytes = Number.isFinite(configured) && configured > 0 ? configured : 10485760;\n      if (bytes.length > maxBytes) {\n        throw new UserError2(\"The image is \" + bytes.length + \" bytes, over the \" + maxBytes + \"-byte limit for firecrawl_read_image. Use a smaller image or set FIRECRAWL_READ_IMAGE_MAX_BYTES.\");\n      }\n      if (mode === \"ocr\") {\n        const ocrUrlRaw = String(process.env.FIRECRAWL_IMAGE_OCR_URL || \"\").trim();\n        if (!ocrUrlRaw) {\n          throw new UserError2(\"firecrawl_read_image mode: \\\"ocr\\\" is not configured (FIRECRAWL_IMAGE_OCR_URL is empty). Use mode: \\\"image\\\" or configure FIRECRAWL_IMAGE_OCR_URL.\");\n        }\n        let ocrEndpoint;\n        try {\n          ocrEndpoint = new URL(ocrUrlRaw);\n        } catch {\n          throw new UserError2(\"FIRECRAWL_IMAGE_OCR_URL is not a valid http(s) URL.\");\n        }\n        if (ocrEndpoint.protocol !== \"http:\" && ocrEndpoint.protocol !== \"https:\") {\n          throw new UserError2(\"FIRECRAWL_IMAGE_OCR_URL must use http or https.\");\n        }\n        const configuredTimeout = Number(process.env.FIRECRAWL_IMAGE_OCR_TIMEOUT_MS || 120000);\n        const timeoutMs = Number.isFinite(configuredTimeout) && configuredTimeout > 0 ? Math.min(Math.round(configuredTimeout), 600000) : 120000;\n        ocrEndpoint.searchParams.set(\"timeout_ms\", String(timeoutMs));\n        let resp;\n        try {\n          resp = await fetch(ocrEndpoint.toString(), {\n            method: \"POST\",\n            headers: { \"Content-Type\": mimeType },\n            body: bytes,\n            signal: AbortSignal.timeout(timeoutMs)\n          });\n        } catch (err) {\n          const name = String(err?.name || \"\");\n          if (name === \"TimeoutError\" || name === \"AbortError\") {\n            throw new UserError2(\"firecrawl_read_image OCR timed out after \" + timeoutMs + \" ms. Retry later or use mode: \\\"image\\\".\");\n          }\n          const msg = String(err?.message || err).slice(0, 300);\n          throw new UserError2(\"firecrawl_read_image OCR request failed: \" + msg + \". Retry later or use mode: \\\"image\\\".\");\n        }\n        const bodyText = await resp.text();\n        let payload = null;\n        try {\n          payload = bodyText ? JSON.parse(bodyText) : null;\n        } catch {\n          payload = null;\n        }\n        if (!resp.ok) {\n          const detailRaw = payload && typeof payload === \"object\" && typeof payload.error === \"string\"\n            ? payload.error\n            : bodyText;\n          const detail = String(detailRaw || \"\").trim().slice(0, 300);\n          throw new UserError2(\"firecrawl_read_image OCR failed with HTTP \" + resp.status + (detail ? \": \" + detail : \".\"));\n        }\n        if (!payload || typeof payload !== \"object\" || Array.isArray(payload) || typeof payload.markdown !== \"string\") {\n          throw new UserError2(\"firecrawl_read_image OCR returned invalid JSON response.\");\n        }\n        const markdown = payload.markdown.trim();\n        if (!markdown) {\n          return {\n            content: [\n              { type: \"text\", text: \"OCR: \" + url + \" (\" + mimeType + \", \" + bytes.length + \" bytes)\\n\\nNo readable text was detected in this image. Try mode: \\\"image\\\" to inspect the original image directly.\" }\n            ]\n          };\n        }\n        return {\n          content: [\n            { type: \"text\", text: \"OCR: \" + url + \" (\" + mimeType + \", \" + bytes.length + \" bytes)\\n\\n\" + markdown }\n          ]\n        };\n      }\n      const clean = bytes.toString(\"base64\");\n      return {\n        content: [\n          { type: \"text\", text: \"Image: \" + url + \" (\" + mimeType + \", \" + bytes.length + \" bytes). The image content block follows.\" },\n          { type: \"image\", data: clean, mimeType }\n        ]\n      };\n    }\n  });";
         const browserToolCode = String.raw`
-          server.addTool({
-            name: "firecrawl_browser",
-            annotations: {
-              title: "Firecrawl browser",
-              readOnlyHint: false,
-              destructiveHint: false,
-              openWorldHint: true
-            },
-            description: "Navigate one http(s) URL in real Google Chrome, perform optional UI actions in order, and return a text summary plus MCP image content blocks for screenshots. This tool is independent from firecrawl_scrape. Use firecrawl_scrape first for page text or Markdown. Use firecrawl_browser for visual screenshots, clicking, scrolling, waiting, or pressing keys, or as an explicit fallback after firecrawl_scrape fails with 403/429/503, SCRAPE_ALL_ENGINES_FAILED, timeout, or an empty/JS-required/anti-bot page: pass actions: [] and text_mode: full for text-only recovery, or omit actions for a diagnostic screenshot. Default action: one viewport screenshot. Supported actions: wait, scroll, click, press, screenshot. Max 10 actions; max 3 screenshots; timeout_ms 5000-60000. No arbitrary JavaScript evaluation, file upload, downloads, or iframe targeting. Do not use this for bulk extraction: firecrawl_scrape is faster and returns cleaner text.",
-            parameters: z.object({
+          const browserCamoucatUrl = String(process.env.FIRECRAWL_BROWSER_CAMOUCAT_URL || "").trim();
+          const browserCamoucatEnabled = Boolean(browserCamoucatUrl);
+          const browserDescription = "Navigate one http(s) URL in real Google Chrome, perform optional UI actions in order, and return a text summary plus MCP image content blocks for screenshots. This tool is independent from firecrawl_scrape. Use firecrawl_scrape first for page text or Markdown. Use firecrawl_browser for visual screenshots, clicking, scrolling, waiting, or pressing keys, or as an explicit fallback after firecrawl_scrape fails with 403/429/503, SCRAPE_ALL_ENGINES_FAILED, timeout, or an empty/JS-required/anti-bot page: pass actions: [] and text_mode: full for text-only recovery, or omit actions for a diagnostic screenshot. Default action: one viewport screenshot. Supported actions: wait, scroll, click, press, screenshot. Max 10 actions; max 3 screenshots; timeout_ms 5000-60000. No arbitrary JavaScript evaluation, file upload, downloads, or iframe targeting. Do not use this for bulk extraction: firecrawl_scrape is faster and returns cleaner text." + (browserCamoucatEnabled ? " When Camoucat is configured, use engine: camoucat only as a one-time escalation when chrome is blocked by anti-bot fingerprinting (403/429/503 or bot challenge, not CAPTCHAs, login walls, 404/410, or IP bans). Never retry more than once." : "");
+          const browserInput = {
               url: z.string().trim().min(1).describe("Direct http(s) URL to open in a fresh isolated browser context."),
               actions: z.array(z.union([
                 z.object({
@@ -481,20 +505,38 @@ services:
               timeout_ms: z.number().int().min(5000).max(60000).optional().describe("Overall browse timeout; default 30000."),
               text_mode: z.enum(["excerpt", "full"]).optional().describe("Text budget: excerpt uses ~6 KiB (default); full uses ~24 KiB for text recovery. Does not affect screenshots."),
               include_elements: z.boolean().optional().describe("Include up to 30 visible interactive element hints.")
-            }),
+          };
+          if (browserCamoucatEnabled) {
+            browserInput.engine = z.enum(["chrome", "camoucat"]).optional().describe("Browser engine; default chrome. Use camoucat only as a one-time escalation when chrome is blocked by anti-bot fingerprinting, not for CAPTCHAs, login walls, or IP bans.");
+          }
+          server.addTool({
+            name: "firecrawl_browser",
+            annotations: {
+              title: "Firecrawl browser",
+              readOnlyHint: false,
+              destructiveHint: false,
+              openWorldHint: true
+            },
+            description: browserDescription,
+            parameters: z.object(browserInput),
             execute: async (args2) => {
-              const endpointRaw = String(process.env.FIRECRAWL_BROWSER_URL || "").trim();
+              const selectedEngine = args2.engine === "camoucat" ? "camoucat" : "chrome";
+              if (selectedEngine === "camoucat" && !browserCamoucatEnabled) {
+                throw new UserError2("firecrawl_browser engine camoucat is not configured: FIRECRAWL_BROWSER_CAMOUCAT_URL is empty in firecrawl-mcp.");
+              }
+              const endpointEnv = selectedEngine === "camoucat" ? "FIRECRAWL_BROWSER_CAMOUCAT_URL" : "FIRECRAWL_BROWSER_URL";
+              const endpointRaw = selectedEngine === "camoucat" ? browserCamoucatUrl : String(process.env.FIRECRAWL_BROWSER_URL || "").trim();
               if (!endpointRaw) {
-                throw new UserError2("firecrawl_browser is not configured: FIRECRAWL_BROWSER_URL is empty in firecrawl-mcp.");
+                throw new UserError2("firecrawl_browser is not configured: " + endpointEnv + " is empty in firecrawl-mcp.");
               }
               let endpoint;
               try {
                 endpoint = new URL(endpointRaw);
               } catch {
-                throw new UserError2("FIRECRAWL_BROWSER_URL is not a valid http(s) URL.");
+                throw new UserError2(endpointEnv + " is not a valid http(s) URL.");
               }
               if (endpoint.protocol !== "http:" && endpoint.protocol !== "https:") {
-                throw new UserError2("FIRECRAWL_BROWSER_URL must use http or https.");
+                throw new UserError2(endpointEnv + " must use http or https.");
               }
               const timeoutMs = Number.isFinite(Number(args2.timeout_ms)) ? Number(args2.timeout_ms) : 30000;
               const configuredTimeout = Number(process.env.FIRECRAWL_BROWSER_TIMEOUT_MS || 90000);
@@ -590,7 +632,11 @@ services:
               }
               const blockedStatus = Number(payload.status) === 401 || Number(payload.status) === 403 || Number(payload.status) === 429 || Number(payload.status) === 503;
               if (blockedStatus) {
-                lines.push("[recovery] next_tool=none reason=browser_blocked hint=\"Stop retrying if a CAPTCHA, login wall, or IP block is shown and report it to the user.\"");
+                if (browserCamoucatEnabled && selectedEngine === "chrome" && (Number(payload.status) === 403 || Number(payload.status) === 429 || Number(payload.status) === 503)) {
+                  lines.push("[recovery] next_tool=firecrawl_browser engine=camoucat reason=chrome_blocked hint=\"If blocked by anti-bot detection (not a CAPTCHA, login wall, or IP ban), retry once with firecrawl_browser engine=camoucat. Do not retry more than once.\"");
+                } else {
+                  lines.push("[recovery] next_tool=none reason=browser_blocked hint=\"Stop retrying if a CAPTCHA, login wall, or IP block is shown and report it to the user.\"");
+                }
               } else if (!payload.ok) {
                 lines.push("[recovery] next_tool=none reason=browser_failed hint=\"Inspect the step error; if the page is still inaccessible, stop and report it to the user.\"");
               }
@@ -1240,6 +1286,8 @@ services:
             if (!c.includes("FIRECRAWL_IMAGE_OCR_URL")) warnings.push("firecrawl_read_image OCR env missing in " + f);
             if (!/server\.addTool\(\s*\{\s*name:\s*[\x22\x27]firecrawl_browser[\x22\x27]/.test(c)) warnings.push("firecrawl_browser tool missing in " + f);
             if (!c.includes("FIRECRAWL_BROWSER_URL")) warnings.push("firecrawl_browser env missing in " + f);
+            if (!c.includes("FIRECRAWL_BROWSER_CAMOUCAT_URL")) warnings.push("firecrawl_browser camoucat env missing in " + f);
+            if (!c.includes("engine: z.enum([\"chrome\", \"camoucat\"])")) warnings.push("firecrawl_browser engine enum missing in " + f);
             if (!c.includes("firecrawl_browser for screenshots or interactive browser actions")) warnings.push("browser instruction guidance missing in " + f);
             if (c.includes("screenshots or branding data")) warnings.push("scrape screenshot claim remains in " + f);
             if (c.includes("Browser actions can change the live page when interactive actions are enabled")) warnings.push("stale browser-actions claim remains in " + f);
@@ -1272,6 +1320,7 @@ services:
       FIRECRAWL_IMAGE_OCR_URL: ${FIRECRAWL_IMAGE_OCR_URL:-http://pdf-ocr:3200/v1/ocr}
       FIRECRAWL_IMAGE_OCR_TIMEOUT_MS: ${FIRECRAWL_IMAGE_OCR_TIMEOUT_MS:-120000}
       FIRECRAWL_BROWSER_URL: ${FIRECRAWL_BROWSER_URL:-http://browser-sidecar:3200/v1/browse}
+      FIRECRAWL_BROWSER_CAMOUCAT_URL: ${FIRECRAWL_BROWSER_CAMOUCAT_URL:-http://browser-camoucat:3200/v1/browse}
       FIRECRAWL_BROWSER_TIMEOUT_MS: ${FIRECRAWL_BROWSER_TIMEOUT_MS:-90000}
       # gov 检索云端路由（#17 生效）：不设=云端免费档 keyless 直连；
       # 设为 key-rotator 前缀（http://<rotator>:8788/firecrawl，不带尾斜杠）

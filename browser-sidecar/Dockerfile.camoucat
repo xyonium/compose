@@ -1,0 +1,49 @@
+FROM mcr.microsoft.com/playwright/python:v1.66.1-noble
+
+# Separate Camoucat (Gecko) sidecar image.
+# Note: The Playwright Python base image includes Chromium/Firefox/WebKit and produces a large image (~6 GB+).
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    DISPLAY=:99 \
+    PORT=3200 \
+    HOME=/home/browser \
+    XDG_CACHE_HOME=/home/browser/.cache \
+    BROWSER_ENGINE=camoucat \
+    IDLE_SHUTDOWN_SECONDS=180 \
+    CAMOUCAT_TELEMETRY=0 \
+    DO_NOT_TRACK=1
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates \
+    curl \
+    fonts-dejavu-core \
+    fonts-liberation \
+    fonts-noto-cjk \
+    tini \
+    xvfb \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+
+COPY requirements.camoucat.txt .
+RUN pip install --no-cache-dir -r requirements.camoucat.txt
+
+RUN useradd --create-home --home-dir /home/browser --shell /usr/sbin/nologin browser \
+    && mkdir -p /home/browser/.cache /tmp/.X11-unix \
+    && chmod 1777 /tmp/.X11-unix \
+    && chown -R browser:browser /app /home/browser
+
+COPY --chown=browser:browser app ./app
+COPY entrypoint.sh /usr/local/bin/entrypoint.sh
+RUN chmod 755 /usr/local/bin/entrypoint.sh
+
+USER browser
+
+# Fetch Camoucat browser binary into /home/browser/.cache/camoucat as non-root user (no geoip).
+RUN camoucat fetch
+
+# Internal-only service (no public ports; shm_size is configured in compose).
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+    CMD curl -fsS http://127.0.0.1:${PORT:-3200}/healthz >/dev/null || exit 1
+
+ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/entrypoint.sh"]

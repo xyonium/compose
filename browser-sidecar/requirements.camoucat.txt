@@ -1,0 +1,11 @@
+# Runtime dependencies for the separate Camoucat sidecar image.
+# Camoucat 0.5.13 requires playwright<1.63 (incompatible with Chrome sidecar's playwright==1.66.1).
+# Let pip resolve compatible camoucore/playwright versions from camoucat==0.5.13 (no geoip extra).
+fastapi==0.170.8
+uvicorn[standard]==0.58.0
+pydantic==2.14.4
+camoucat==0.5.13
+
+# Test / healthcheck dependencies
+httpx==0.29.0
+pytest==9.2.0
