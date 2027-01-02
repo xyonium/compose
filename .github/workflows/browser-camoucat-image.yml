@@ -58,8 +58,18 @@ jobs:
       - name: Smoke test image health
         run: |
           set -euo pipefail
+          # GHCR can briefly return a not-yet-visible manifest/config after a large push.
+          pulled=0
+          for i in $(seq 1 12); do
+            if docker pull ghcr.io/xyonium/firecrawl-browser-camoucat:latest; then
+              pulled=1
+              break
+            fi
+            sleep 10
+          done
+          test "$pulled" = "1"
           docker run -d --rm --name browser-camoucat-smoke --shm-size=1g \
-            ghcr.io/xyonium/firecrawl-browser-camoucat:latest
+            --pull=never ghcr.io/xyonium/firecrawl-browser-camoucat:latest
           trap 'docker rm -f browser-camoucat-smoke >/dev/null 2>&1 || true' EXIT
           ok=0
           for i in $(seq 1 40); do
